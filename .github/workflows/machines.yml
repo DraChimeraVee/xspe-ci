@@ -2,6 +2,8 @@
 # Does every machine of scarletnx/xspe still load and lower? main with the given pull requests merged into it, in their order, checked by
 # xspe's own tools/ci/check-machines.py. Started by hand or by tools/land.sh; nothing is pushed, no secret is used, no game, firmware or
 # key is needed. Read: the run's conclusion, and the summary (which PR conflicts, which machine fails).
+# Two jobs side by side: the machines (plain), and the machines with their recompiler (rec). They share nothing but ctil. The run passes when
+# both do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first.
 name: machines
 run-name: "machines: ${{ inputs.prs || 'main' }} (${{ inputs.tag }})"
 
@@ -26,6 +28,10 @@ permissions:
 
 jobs:
   machines:
+    strategy:
+      fail-fast: false  # each half says all that fails in it
+      matrix:
+        half: [plain, rec]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -52,19 +58,53 @@ jobs:
             else echo "**#$p at $h conflicts:** $(git diff --name-only --diff-filter=U | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"; exit 3; fi
           done
 
+      - name: What this half checks
+        id: half
+        env:
+          HALF: ${{ matrix.half }}
+          CASES: ${{ inputs.cases }}
+        run: |
+          which=; ! grep -q -- "'--which'" tools/ci/check-machines.py || which=1
+          if [ "$HALF" = plain ]; then run=1; [ -n "$which" ] && [ -z "$CASES" ] && args="--which plain" || args=$CASES
+          elif [ -n "$which" ] && [ -z "$CASES" ]; then run=1 args=rec
+          else run= args=; echo "rec: nothing, the first job has it all" >> "$GITHUB_STEP_SUMMARY"; fi
+          { echo "run=$run"; echo "args=$args"; } >> "$GITHUB_OUTPUT"
+
       # this repository's own files: the ctil that tests.yml uses too, whose key is what it is made from (ctil-key.sh). The key here left out its C
       # (tools/btil) and the engines' Lisp (src/isel, src/isa), so a change of those was checked with the ctil from before it
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - if: steps.half.outputs.run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: .ci
           persist-credentials: false
-      - uses: ./.ci/.github/actions/ctil
+      - if: steps.half.outputs.run
+        uses: ./.ci/.github/actions/ctil
+
+      # ctil's own run cache (docs/ctil.md, --cache): a case is taken from it only when ctil, its options, the bytes of each file it was given
+      # and of all that its Lisp opened are the same; a run that failed is never kept. So a landing runs the cases that load what it changed
+      - if: steps.half.outputs.run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: runs
+          key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: runs1-${{ matrix.half }}-
 
       - name: check-machines
+        if: steps.half.outputs.run
         env:
-          CASES: ${{ inputs.cases }}
+          ARGS: ${{ steps.half.outputs.args }}
         run: |
-          nproc; free -m | sed -n 2p
+          # the longest first; every file through the reader (check-reads.py) is the first half's
+          [ "$ARGS" != rec ] || ARGS=$(python3 .ci/rec-cases.py tools/ci/check-machines.py)
+          mkdir -p runs; nproc; free -m | sed -n 2p
           # shellcheck disable=SC2086
-          python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" $CASES 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
-          { echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit "$r"
+          python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" \
+            --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
+          { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs; exit "$r"
+
+      # after a red run too: the cases that passed are kept
+      - if: always() && steps.half.outputs.run
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: runs
+          key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
