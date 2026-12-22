@@ -28,7 +28,7 @@ def one(name):
     opts, mode, ranges, expected, got, seconds, wide = job['tests'][name]
     out, skip = [], False
     for w in opts:
-        out.append((str(n) if wide else '1') if skip else w.replace('@S@', src))
+        out.append(str(n) if skip and wide else w.replace('@S@', src))  # any other test's own count is part of what it tests
         skip = w == '--workers'
     rsp = os.path.join(BIN, name + '.opts')
     with open(rsp, 'w') as f:
