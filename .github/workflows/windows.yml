@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One lowered test of scarletnx/xspe's library on Windows, at one public commit: does win32.c compile, and does what it answers equal the
+# golden text? The program is made on Linux, as xspe itself makes its Windows programs (llvm-mingw), and run on a Windows machine. win32.c is
+# also compiled, not linked, for the oldest Windows that xspe describes (98 SE, 32 bits). Started by hand; nothing is pushed, no secret is
+# used, no game, firmware or key is needed.
+#   gh workflow run windows.yml -f sha=<the commit, whole> -f tag=x
+name: windows
+run-name: "windows: ${{ inputs.golden }} at ${{ inputs.sha }} (${{ inputs.tag }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'the commit of scarletnx/xspe, whole'
+        required: true
+      files:
+        description: 'the test: its Lisp files after core and lib, in order'
+        default: 'src/run/package.lisp src/run/hosts.lisp tests/lib/child.lisp'
+      golden:
+        description: 'the text that it has to print'
+        default: 'tests/golden/lower_lib_child.out'
+      arg:
+        description: "the program's argument; this one is the shell that Windows runners have"
+        default: 'C:/Program Files/Git/usr/bin/sh.exe'
+      tag:
+        description: 'a word that the caller finds this run by'
+        default: 'by hand'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: The inputs
+        env:
+          SHA: ${{ inputs.sha }}
+          FILES: ${{ inputs.files }}
+          GOLDEN: ${{ inputs.golden }}
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "sha is not a whole commit" >> "$GITHUB_STEP_SUMMARY"; exit 2; }
+          for f in $FILES $GOLDEN; do
+            [[ $f =~ ^(src|tests)/[A-Za-z0-9_/.-]+$ && $f != *..* ]] || { echo "not a file of src or tests: a name with other letters" >> "$GITHUB_STEP_SUMMARY"; exit 2; }
+          done
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/ctil
+      - name: The test in C
+        env:
+          FILES: ${{ inputs.files }}
+        run: |
+          read -ra lisp <<< "$FILES"
+          python3 .ci/lib-list.py list.rsp "${lisp[@]}"
+          ctil-bin/ctil --emit test.c -R win32 --prefix kit @list.rsp
+      # the toolchain that xspe's own Windows releases are made with, by the address and the sum in its cpmfile.json
+      - name: llvm-mingw
+        run: |
+          python3 - <<'X' > pin
+          import json
+          def find(o):
+              if isinstance(o, dict):
+                  if 'llvm-mingw' in o: return o['llvm-mingw']
+                  o = o.values()
+              if not isinstance(o, str):
+                  for x in o if hasattr(o, '__iter__') else ():
+                      if (r := find(x)): return r
+          p = find(json.load(open('cpmfile.json')))
+          print(p['url'], p['hash'])
+          X
+          read -r url sum < pin
+          curl -sSfL --retry 3 -o tool.tar.xz "$url"
+          echo "$sum  tool.tar.xz" | sha512sum -c -
+          mkdir tool && tar -xJf tool.tar.xz -C tool --strip-components=1
+      - name: The program, for Windows of today
+        env:
+          GOLDEN: ${{ inputs.golden }}
+        run: |
+          rt=tools/ctil/resolute; mkdir -p out
+          tool/bin/x86_64-w64-mingw32-clang --version | head -1 >> "$GITHUB_STEP_SUMMARY"
+          tool/bin/x86_64-w64-mingw32-clang -std=c99 -ffp-contract=off -O2 -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-label \
+            -Wno-unused-parameter -Wno-unused-function -Wno-unused-but-set-variable -DCTIL_PREFIX=kit '-DCTIL_ENV_PREFIX="KIT_"' \
+            -I$rt/common -I$rt/unix -I$rt/win32 test.c $rt/win32/win32.c $rt/unix/media.c -static -lpthread -o out/test.exe
+          cp "$GOLDEN" out/golden.txt
+      - name: win32.c for Windows 98 SE
+        run: |
+          rt=tools/ctil/resolute
+          tool/bin/i686-w64-mingw32-clang -std=c99 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -D_WIN32_WINDOWS=0x40a \
+            -DWINVER=0x40a -D_WIN32_WINNT=0x0400 -DCTIL_WIN32_9X -DCTIL_WIN32_LEVEL=410 -DCTIL_PREFIX=kit '-DCTIL_ENV_PREFIX="KIT_"' \
+            -I$rt/common -I$rt/unix -I$rt/win32 -fsyntax-only $rt/win32/win32.c
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: program, path: out, retention-days: 3 }
+
+  run:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: program, path: out }
+      - name: The program
+        timeout-minutes: 3
+        env:
+          ARG: ${{ inputs.arg }}
+        run: |
+          r=0; out/test.exe "$ARG" > said.txt 2> err.txt || r=$?
+          { echo "exit status $r"; echo '```'; cat said.txt err.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          diff --strip-trailing-cr out/golden.txt said.txt && [ "$r" = 0 ]
