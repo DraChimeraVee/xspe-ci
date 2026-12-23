@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SHA: 17a7ddc4a56f806e7f59b24711e7e5628ef72dae
+      SHA: 0393b96c276803b5639e28dce8e7cdef6130fe11
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "17a7ddc4a56f806e7f59b24711e7e5628ef72dae", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "0393b96c276803b5639e28dce8e7cdef6130fe11", persist-credentials: false }
       - name: The menu and its builder in C
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18 llvm-18 ninja-build librsvg2-bin libvulkan-dev > apt.log 2>&1 || { tail -5 apt.log; exit 1; }
@@ -85,12 +85,14 @@ jobs:
           $p = Start-Process ./xspe.exe -ArgumentList '.', 'xspe.conf' -PassThru -RedirectStandardError said.txt -RedirectStandardOutput out.txt
           Start-Sleep 6; $p.Refresh(); "window $($p.MainWindowHandle) '$($p.MainWindowTitle)'"; [K]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
           Start-Sleep 1; Shot '1-start'
-          Key 0x28; Key 0x28; Shot '2-down'
-          Key 0x0D; Start-Sleep 1; Shot '3-pressed'
-          Start-Sleep 3; Shot '4-after'
-          Key 0x27 11; Start-Sleep 1; Shot '5-settings'
-          Key 0x25 1; Key 0x0D; Start-Sleep 1; Shot '6-messages'
-          Key 0x1B 2; Key 0x24; Shot '7-back'
+          Key 0x28; Shot '2-down'
+          Key 0x0D; Start-Sleep 1; Shot '3-game-runs'
+          Start-Sleep 3
+          Key 0x27 9; Key 0x0D; Start-Sleep 1; Shot '4-messages'
+          Key 0x1B; Key 0x27; Key 0x28 5; Start-Sleep 1; Shot '5-settings'
+          Key 0x25 9; Key 0x27 2; Start-Sleep 1; Shot '6-handhelds'
+          Key 0x0D; Start-Sleep 1; Shot '7-page'
+          Key 0x1B; Key 0x24; Start-Sleep 1; Shot '8-back'
           "still there: $(-not $p.HasExited)"
           $p.CloseMainWindow() | Out-Null; $p.WaitForExit(8000) | Out-Null
           "ended: $($p.HasExited), status $($p.ExitCode)"
