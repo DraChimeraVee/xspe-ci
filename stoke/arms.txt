@@ -1,10 +1,4 @@
 # PAIR ARM
-ppcx86 chains256
-ppca64 chains256
-mipsx86 chains256
-spux86 chains256
-spua64 chains256
-ppca64 classify
-mipsx86 classify
-spux86 classify
-ppcx86 classify
+ppcx86 oneformlog
+mipsx86 oneformlog
+ppca64 oneformlog
