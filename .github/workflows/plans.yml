@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The plan searches of one machine of scarletnx/xspe at one public commit, from an empty cache, as a set that a build takes instead of searching
-# (xspe's XSPE_PLAN_SET=auto): <machine>-<mode>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>, and a line in
-# index.tsv of the release plan-sets. Before that, a second
-# machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte. For the processors that
-# xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL). No secret, game, firmware or key is needed. A pull request that changes this does all but the release.
+# The plan searches of scarletnx/xspe's kits at one public commit, as sets that a build takes instead of searching (xspe's XSPE_PLAN_SET=auto):
+# <machine>-<mode>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>, and a line of each in index.tsv of the release
+# plan-sets. Before that a second machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte.
+# For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
+#
+# Every half hour it looks at xspe's main, and does nothing when no input of a plan changed since the last commit in the index. A search that an
+# earlier run did is found in that run's search cache under its own name (all that it read), so only what changed is searched.
+# No secret, game, firmware or key is needed. A pull request that changes this does two machines, builds their kits too, and publishes nothing.
 name: plans
-run-name: "plans: ${{ inputs.machine || 'ps2' }} at ${{ inputs.sha || 'main' }}"
+run-name: "plans: ${{ github.event_name == 'schedule' && 'main' || inputs.machines || 'all' }} (${{ github.event_name }})"
 
 on:
+  schedule:
+    - cron: '7,37 * * * *'
   workflow_dispatch:
     inputs:
       sha:
-        description: 'the commit of scarletnx/xspe, whole; empty: main as it is'
+        description: 'the commit of scarletnx/xspe, whole, or a branch; empty: main as it is'
         default: ''
-      machine:
-        description: 'XSPE_MACHINE'
-        default: 'ps2'
+      machines:
+        description: 'names as in plan-machines.txt; empty: all of them'
+        default: ''
       cpus:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
@@ -24,116 +29,137 @@ on:
         type: boolean
         default: true
   pull_request:
-    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'kit-plans.sh']
+    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'kit-plans.sh']
 
 permissions:
   contents: read
 
+concurrency: # one run for main at a time; the next one takes main as it is then
+  group: plans-${{ github.event_name == 'schedule' && 'main' || github.run_id }}
+
 jobs:
-  commit:  # one for all the jobs: a branch may move while they run
+  what:  # the one commit of all the jobs, and the jobs
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      sha: ${{ steps.sha.outputs.sha }}
+      sha: ${{ steps.what.outputs.sha }}
+      matrix: ${{ steps.what.outputs.matrix }}
     steps:
-      - id: sha
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: what
         env:
-          REF: ${{ inputs.sha || 'dravee/isel/plan-set' }}
+          REF: ${{ inputs.sha || (github.event_name == 'pull_request' && 'dravee/isel/plan-set') || 'main' }}
+          MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'ps2 ps3:hle ps3:mle') || '' }}
+          CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v4","znver4"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote https://github.com/scarletnx/xspe.git "refs/heads/$REF" | cut -f1)
+          x=https://github.com/scarletnx/xspe.git
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "scarletnx/xspe at $sha" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT" = schedule ] && gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null; then
+            last=$(tail -1 index.tsv | cut -f1); git clone -q --filter=blob:none --no-checkout "$x" xspe
+            if git -C xspe diff --quiet "$last" "$sha" -- src/core src/isel src/isa 'src/sys/*/*.cmake' 'src/sys/*/start.lisp' src/rec/files.cmake src/files.cmake \
+                tools/btil tools/ctil cmake CMakeLists.txt; then
+              echo "no input of a plan changed from ${last:0:9} to ${sha:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            fi
+          fi
+          m=$(python3 plan-matrix.py "$MACHINES" "$CPUS"); { echo "sha=$sha"; echo "matrix=$m"; } >> "$GITHUB_OUTPUT"
+          echo "scarletnx/xspe at $sha, $(jq '.include | length' <<< "$m") sets" >> "$GITHUB_STEP_SUMMARY"
 
   search:
-    needs: commit
+    needs: what
+    if: needs.what.outputs.matrix
+    name: "search ${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.cpu }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      matrix:
-        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4","znver4","znver5"]') }}
-    env:
-      MACHINE: ${{ inputs.machine || 'ps2' }}
-      CPU: ${{ matrix.cpu }}
+      matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
+    env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
-      # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
+      # the searches of earlier runs, each under the name of all that it read (docs/isel.md, "The search cache"). actions/cache v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-
       - name: The searches
-        run: bash .ci/kit-plans.sh "$MACHINE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set"
-      - name: The set
         run: |
-          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" seconds="$plan_seconds" \
+          mkdir -p kept; had=$(find kept -type f | wc -l)
+          bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
+          echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
+      # after a red run too: what was found is kept
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: The set
+        id: set
+        run: |
+          [ -n "$(ls plan-set)" ] || { echo "$SET: this kit has no plans to search" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" seconds="$(tail -1 plan-seconds)" \
             workers="$(nproc)" "searched-on=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "searched in $plan_seconds s with $(nproc) workers" | tee -a "$GITHUB_STEP_SUMMARY"
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "set-${{ matrix.cpu }}", path: set, retention-days: 7 }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "planfiles-${{ matrix.cpu }}", path: planfiles, retention-days: 7 }
+        with: { name: "try-${{ env.SET }}", path: "set\nplanfiles", retention-days: 7, if-no-files-found: ignore }
 
   check:
-    needs: [commit, search]
+    needs: [what, search]
+    if: ${{ !cancelled() && needs.what.outputs.matrix }}
+    name: "check ${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.cpu }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4","znver4","znver5"]') }}
-    env:
-      MACHINE: ${{ inputs.machine || 'ps2' }}
-      CPU: ${{ matrix.cpu }}
+      matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
+    env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       # actions/download-artifact v8.0.2
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: "set-${{ matrix.cpu }}", path: taken }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: "planfiles-${{ matrix.cpu }}", path: searched }
+        with: { pattern: "try-${{ matrix.machine }}-${{ matrix.mode || '*' }}-${{ matrix.cpu }}", path: tried, merge-multiple: true }
       - name: The plans from the set
         run: |
-          mkdir the-set && tar xJf taken/*.tar.xz -C the-set
-          bash .ci/kit-plans.sh "$MACHINE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set"
-          { echo "proved in $plan_seconds s"; echo '```'; grep 'of the set' plans.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: The same as the searched ones
-        run: |
-          echo "from the set: $plan_seconds s; searched: $(sed -n 's/^# seconds //p' taken/*.list) s" | tee -a "$GITHUB_STEP_SUMMARY"
-          diff -rq searched planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; exit 0; }
+          mkdir the-set && tar xJf tried/set/*.tar.xz -C the-set
+          bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set" || exit
+          { echo '```'; grep 'the set ' plans.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "from the set: $(tail -1 plan-seconds) s; searched: $(sed -n 's/^# seconds //p' tried/set/*.list) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          diff -rq tried/planfiles planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
+          mv tried/set checked
       - name: The kit
+        if: github.event_name == 'pull_request'
         run: t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { tail -40 kit.log; exit 1; }; echo "the kit's rest $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "checked-${{ env.SET }}", path: checked, retention-days: 7, if-no-files-found: ignore }
 
-  publish:
-    needs: [search, check]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+  publish:  # the sets that passed, whatever became of the others
+    needs: [what, check]
+    if: ${{ !cancelled() && needs.what.outputs.matrix && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency: plan-sets  # one at a time writes the index
     permissions:
       contents: write  # the release, in this repository alone
     steps:
-      # actions/download-artifact v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { pattern: "set-*", path: set, merge-multiple: true }
+        with: { pattern: "checked-*", path: set, merge-multiple: true }
       - env:
+          SHA: ${{ needs.what.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          sha=$(sed -n 's/^# commit //p' set/*.list | sort -u); [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "the sets are not of one commit: $sha"; exit 1; }
-          gh release view "plans-$sha" > /dev/null 2>&1 || gh release create "plans-$sha" --latest=false --title "Plans of xspe ${sha:0:9}" \
-            --notes "The plan searches of scarletnx/xspe at $sha. Each .list says what its set was searched for, with each file's size and sha256."
-          gh release upload "plans-$sha" --clobber set/*.tar.xz set/*.list
-          # the index, last: whoever reads a line of it finds its set
-          gh release view plan-sets > /dev/null 2>&1 || gh release create plan-sets --latest=false --title "The index of the plan sets" \
-            --notes "index.tsv: commit, name, sha256 and size of each set's archive, the last one last. xspe's cmake/planset.cmake reads it."
-          gh release download plan-sets -p index.tsv -O was.tsv || : > was.tsv
-          for l in set/*.list; do
-            n=$(basename "$l" .list); awk -F '\t' -v c="$sha" -v n="$n" '$1 == n ".tar.xz" {printf "%s\t%s\t%s\t%s\n", c, n, $3, $2}' "$l"
-          done > new.tsv
-          [ "$(wc -l < new.tsv)" = "$(ls set/*.list | wc -l)" ] || { echo "a list without its archive"; exit 1; }
-          awk -F '\t' 'NR == FNR {new[$1 FS $2] = 1; next} !(($1 FS $2) in new)' new.tsv was.tsv > index.tsv; cat new.tsv >> index.tsv
-          gh release upload plan-sets --clobber index.tsv; tail -5 index.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bash plan-publish.sh "$SHA" set
