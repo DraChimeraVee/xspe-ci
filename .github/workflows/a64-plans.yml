@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The plans of a kit for an A64 host at several public commits of scarletnx/xspe, searched on GitHub's ARM machines and compared: a64/ask.txt, a line
+# "MACHINE MODE" for each kit and "sha COMMIT" for each commit, the first one what the others are held to. Runs on its own branch alone and publishes nothing.
+name: a64-plans
+on: { push: { branches: [a64-plans] } }
+permissions: { contents: read }
+jobs:
+  what:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { matrix: "${{ steps.a.outputs.matrix }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: a
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          l = [x.split() for x in open('a64/ask.txt') if x.strip() and not x.startswith('#')]
+          shas = [x[1] for x in l if x[0] == 'sha']
+          print('matrix=' + json.dumps({'include': [{'machine': m[0], 'mode': m[1], 'sha': s} for m in l if m[0] != 'sha' for s in shas]}))
+          PY
+  search:
+    needs: what
+    name: "search ${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.sha }}"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    strategy: { fail-fast: false, matrix: "${{ fromJSON(needs.what.outputs.matrix) }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ matrix.sha }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - run: |
+          mkdir -p kept
+          bash .ci/kit-plans.sh "${{ matrix.machine }}" "${{ matrix.mode }}" armv8.2-a -DXSPE_NATIVE_CFLAGS=-march=armv8-a -DXSPE_A64_FEATURES=all || exit
+          echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "a64-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.sha }}", path: "planfiles\nplans.log\nconfigure.log", retention-days: 7 }

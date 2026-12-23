@@ -1,0 +1,5 @@
+# main, then the group's part A
+sha 2e44954645e334b96077c0333cb11ce58471e72a
+sha 2a00193407f60e465086af6fa9517c1adf367b63
+ps3 hle
+gba hle
