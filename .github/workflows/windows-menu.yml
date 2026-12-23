@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SHA: 587ac4552ec009f8e4848897ca79fc92fedd1fcb
+      SHA: ebe5b9308bce8b8f27834ca2e75de34b39e70754
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "587ac4552ec009f8e4848897ca79fc92fedd1fcb", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "ebe5b9308bce8b8f27834ca2e75de34b39e70754", persist-credentials: false }
       - name: The menu and its builder in C
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18 llvm-18 ninja-build librsvg2-bin libvulkan-dev > apt.log 2>&1 || { tail -5 apt.log; exit 1; }
@@ -88,18 +88,25 @@ jobs:
           Start-Sleep 6; $p.Refresh(); "window $($p.MainWindowHandle) '$($p.MainWindowTitle)'"; [K]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1; "in front $([K]::GetForegroundWindow() -eq $p.MainWindowHandle)"
           Start-Sleep 1; Shot '1-start'
           Key 0x23; Key 0x0D; Start-Sleep 1; Shot '2-folders'
-          Key 0x23; Key 0x0D; Start-Sleep 1; Shot '3-browser'
-          Key 0x28; Key 0x0D 1; Start-Sleep 1; Shot '4-up'
-          for ($i = 0; $i -lt 8; $i++) { Key 0x24; Key 0x28; Key 0x0D }
-          Start-Sleep 1; Shot '5-the-top'
-          Key 0x24; Key 0x0D; Start-Sleep 1; Shot '6-first-drive'
-          Key 0x1B 2; Key 0x24; Key 0x28; Key 0x0D; Start-Sleep 1; Shot '7-game-runs'
-          Start-Sleep 3; Key 0x27 9; Key 0x0D; Start-Sleep 1; Shot '8-messages'
-          Key 0x1B
+          Key 0x23; Key 0x0D; Start-Sleep 1
+          for ($i = 0; $i -lt 6; $i++) { Key 0x24; Key 0x28; Key 0x0D }
+          Start-Sleep 1; Shot '3-the-drives'
+          Key 0x24; Key 0x0D; Start-Sleep 1; Shot '4-first-drive'
+          Key 0x1B 2; Key 0x24; Key 0x28; Key 0x0D; Start-Sleep 1; Shot '5-game-runs'
+          Start-Sleep 3; Key 0x27 8; Key 0x0D; Start-Sleep 1; Shot '6-messages'
           "still there: $(-not $p.HasExited)"
           $p.CloseMainWindow() | Out-Null; $p.WaitForExit(8000) | Out-Null
           "ended: $($p.HasExited), status $($p.ExitCode)"
           Get-Content said.txt, out.txt -ErrorAction SilentlyContinue; Get-Content xspe.conf
+          # as a player starts it: with no words, in a folder with no settings, and no HOME
+          Remove-Item Env:HOME -ErrorAction SilentlyContinue; Remove-Item Env:XDG_CONFIG_HOME -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory alone | Out-Null; Copy-Item xspe.exe, xmbtools.exe alone
+          $p = Start-Process ./alone/xspe.exe -WorkingDirectory "$PWD/alone" -PassThru
+          Start-Sleep 6; $p.Refresh(); [K]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1
+          Key 0x0D; Start-Sleep 1; Shot '7-alone-the-users-folder'
+          Key 0x1B; Key 0x27 10; Key 0x0D; Key 0x27 2; Key 0x0D; Start-Sleep 1; Shot '8-alone-jobs'
+          $p.CloseMainWindow() | Out-Null; $p.WaitForExit(8000) | Out-Null; "alone: ended $($p.HasExited), status $($p.ExitCode)"
+          "settings beside it: $(Test-Path alone/xspe.conf); among the user's:"; Get-ChildItem "$env:APPDATA/xspe" | Select-Object -ExpandProperty Name; Get-Content "$env:APPDATA/xspe/xmb.cfg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with: { name: pictures, path: play/shots, retention-days: 7 }
