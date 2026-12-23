@@ -30,7 +30,22 @@ permissions:
   contents: read
 
 jobs:
+  commit:  # one for all the jobs: a branch may move while they run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - id: sha
+        env:
+          REF: ${{ inputs.sha || 'dravee/isel/plan-set' }}
+        run: |
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote https://github.com/scarletnx/xspe.git "refs/heads/$REF" | cut -f1)
+          [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "scarletnx/xspe at $sha" >> "$GITHUB_STEP_SUMMARY"
+
   search:
+    needs: commit
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -43,7 +58,7 @@ jobs:
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'dravee/isel/plan-set' }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - name: The searches
@@ -60,7 +75,7 @@ jobs:
         with: { name: "planfiles-${{ matrix.cpu }}", path: planfiles, retention-days: 7 }
 
   check:
-    needs: search
+    needs: [commit, search]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -72,7 +87,7 @@ jobs:
       CPU: ${{ matrix.cpu }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'dravee/isel/plan-set' }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ needs.commit.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       # actions/download-artifact v8.0.2
