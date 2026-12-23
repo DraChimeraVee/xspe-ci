@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Do Microsoft's own libraries take the two shader containers that scarletnx/xspe writes? dx/ holds them as ctil wrote them. DXIL: the
+# validator of dxil.dll. DXBC: d3dcompiler_47.dll reads it, fxc prints it, and Direct3D 11's software device makes a shader of it and runs it
+# against the committed one, on the same inputs. A copy with one changed byte has to be refused, else the check says nothing.
+name: dx-containers
+on:
+  push:
+    branches: [dravee/dx-containers]
+permissions:
+  contents: read
+jobs:
+  containers:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarletnx/xspe
+          ref: 3122a926e63c22069de30a6603dcb2f6b2a61f9b
+          path: xspe
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tests/golden/isel_spvdxil_val.dxo
+            /tests/golden/isel_spvdxbc_val.dxbc
+            /tests/isa/dxil/dxilval.c
+            /tests/isa/dxbc/dxbcval.c
+      - name: What this machine has
+        shell: pwsh
+        run: |
+          $kit = "C:/Program Files (x86)/Windows Kits/10/bin"
+          $f = @(Get-ChildItem "$kit/*/x64/*" -Include dxil.dll,dxc.exe,dxcompiler.dll,fxc.exe,d3dcompiler_47.dll -ErrorAction SilentlyContinue) + @(Get-Item C:/Windows/System32/d3dcompiler_47.dll, C:/Windows/System32/d3d11.dll, C:/Windows/System32/d3d10warp.dll -ErrorAction SilentlyContinue)
+          foreach ($x in $f) { "{0} | {1} | {2} | {3}" -f $x.FullName, $x.VersionInfo.FileVersion, (Get-AuthenticodeSignature $x).Status, (Get-AuthenticodeSignature $x).SignerCertificate.Subject }
+          $d = Get-ChildItem "$kit/*/x64/dxil.dll" | Sort-Object FullName | Select-Object -Last 1
+          $c = Get-ChildItem "$kit/*/x64/fxc.exe" | Sort-Object FullName | Select-Object -Last 1
+          "DXIL_DLL=$($d.FullName)" >> $env:GITHUB_ENV
+          "FXC=$($c.FullName)" >> $env:GITHUB_ENV
+      - name: The programs
+        run: |
+          gcc --version | head -1
+          gcc -O1 -w xspe/tests/isa/dxil/dxilval.c -o dxilval.exe
+          gcc -O1 -w xspe/tests/isa/dxbc/dxbcval.c -o dxbcval.exe
+          gcc -O1 -w dx/csrun.c -o csrun.exe -ld3d11
+          sha256sum dx/*.dx* xspe/tests/golden/*.dx*
+          python - <<'P'
+          for n, at in (("isel_spvdxil_val.dxo", 1500), ("isel_spvdxbc_val.dxbc", 9000)):
+              b = bytearray(open("dx/" + n, "rb").read()); b[at] ^= 0x55; open("damaged-" + n, "wb").write(b)
+          P
+      - name: DXIL, by dxil.dll
+        if: always()
+        run: |
+          test -f "$DXIL_DLL"
+          for f in xspe/tests/golden/isel_spvdxil_val.dxo dx/isel_spvdxil_val.dxo damaged-isel_spvdxil_val.dxo; do
+            r=0; ./dxilval.exe "$DXIL_DLL" $f > out.txt 2>&1 || r=$?; echo "$f: exit $r"; head -c 600 out.txt; done
+          ./dxilval.exe "$DXIL_DLL" dx/isel_spvdxil_val.dxo && ! ./dxilval.exe "$DXIL_DLL" damaged-isel_spvdxil_val.dxo
+      - name: DXBC, by d3dcompiler_47.dll and fxc
+        if: always()
+        run: |
+          D=C:/Windows/System32/d3dcompiler_47.dll
+          for f in xspe/tests/golden/isel_spvdxbc_val.dxbc dx/isel_spvdxbc_val.dxbc damaged-isel_spvdxbc_val.dxbc; do
+            r=0; ./dxbcval.exe $D $f > out.txt 2>&1 || r=$?; echo "$f: d3dcompiler_47 exit $r"; head -c 600 out.txt
+            r=0; MSYS2_ARG_CONV_EXCL='*' "$FXC" /dumpbin "$f" > dump.txt 2>&1 || r=$?; echo "$f: fxc exit $r, $(wc -l < dump.txt) lines"; tail -4 dump.txt; done
+          ./dxbcval.exe $D dx/isel_spvdxbc_val.dxbc
+          MSYS2_ARG_CONV_EXCL='*' "$FXC" /dumpbin dx/isel_spvdxbc_val.dxbc > /dev/null
+      - name: DXBC, run on Direct3D 11's software device against the committed one
+        if: always()
+        run: |
+          r=0; ./csrun.exe dx/isel_spvdxbc_val.dxbc damaged-isel_spvdxbc_val.dxbc || r=$?; echo "damaged: exit $r"
+          ./csrun.exe xspe/tests/golden/isel_spvdxbc_val.dxbc dx/isel_spvdxbc_val.dxbc
