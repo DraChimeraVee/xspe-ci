@@ -1,0 +1,14 @@
+# PAIR ARM
+ppcx86 full
+ppcx86 nostoke
+ppcx86 nosuper
+spux86 full
+spux86 nostoke
+spux86 nosuper
+ppca64 full
+ppca64 nostoke
+spua64 full
+spua64 nostoke
+mipsx86 full
+mipsx86 nostoke
+vux86 full
