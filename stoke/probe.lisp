@@ -44,6 +44,18 @@
 (simple 'case-variant :one-form-and-price)
 (simple 'stoke-search :stoke)
 (simple 'port-stoke-synth-candidates :stoke-synth)
+;; what of an engine's time is independent work (chains, tiles or holes tried on the tests), and what is proof
+(simple 'stoke-engine-search :stoke/chains)
+(simple 'synth-enumerate :enumerate/tiles)
+(simple 'snipdb-lookup-holes :snippets/holes)
+(simple 'snipdb-build :snippets/grow)
+(simple 'eg-saturate :egraph/saturate)
+(simple 'feg-saturate :flat-egraph/saturate)
+(rewrap 'prove-same (lambda (o) (lambda (&rest a)
+                                  (let ((e (or (car *pstk*) :other)))
+                                    (if (search "+PROOF" (symbol-name e)) (apply o a)
+                                        (let ((k (intern (format nil "~A+PROOF" e) :keyword)))
+                                          (pc (list :n k)) (in-engine k (apply o a))))))))
 (rewrap 'port-improve-cover
         (lambda (o) (lambda (expr kind width best-c best-p &rest keys)
                       (when best-p (tag-plan best-p :cover nil))
