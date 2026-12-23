@@ -11,8 +11,9 @@ mipsx86) G="'isa.mips::r5900 (isel-host :x86) :limit 3600";;
 vux86)   G="'isa.vu::vu-upper (isel-host :x86) :limit 3600";;
 *) echo "no pair '$P'"; exit 2;;
 esac
+[ "$A" != best ] || G="$G :strategy :best" # a pair that declares the cover alone, with the e-graph and the enumeration too
 mkdir -p res; O=res/$P-$A
-{ echo "(in-package :isel)"; [ "$A" = full ] || [ "$A" = chains256 ] || cat "$D/off-$A.lisp" || exit 2
+{ echo "(in-package :isel)"; [ "$A" = full ] || [ "$A" = chains256 ] || [ "$A" = best ] || cat "$D/off-$A.lisp" || exit 2
 echo "(let ((r (multiple-value-list (guest-plans $G))) (*print-pretty* nil)) (dolist (p (first r)) (format t \"~S~%\" p)) (dolist (p (second r)) (format t \"(:refused ~S ~S)~%\" (first p) (second p))))
 (probe-report)"; } > $O.form.lisp
 t=$SECONDS
