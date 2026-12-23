@@ -2,8 +2,8 @@
 # The plan searches of one machine of scarletnx/xspe at one public commit, from an empty cache, as a set that a build takes instead of searching
 # (xspe's XSPE_PLAN_SET=auto): <machine>-<mode>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>, and a line in
 # index.tsv of the release plan-sets. Before that, a second
-# machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte. For the fixed processors of xspe's
-# build models. No secret, game, firmware or key is needed. A pull request that changes this does all but the release.
+# machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte. For the processors that
+# xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL). No secret, game, firmware or key is needed. A pull request that changes this does all but the release.
 name: plans
 run-name: "plans: ${{ inputs.machine || 'ps2' }} at ${{ inputs.sha || 'main' }}"
 
@@ -18,7 +18,7 @@ on:
         default: 'ps2'
       cpus:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
-        default: '["x86-64-v3","x86-64-v4"]'
+        default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
       publish:
         description: 'make the release'
         type: boolean
@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4"]') }}
+        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4","znver4","znver5"]') }}
     env:
       MACHINE: ${{ inputs.machine || 'ps2' }}
       CPU: ${{ matrix.cpu }}
@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4"]') }}
+        cpu: ${{ fromJSON(inputs.cpus || '["x86-64-v3","x86-64-v4","znver4","znver5"]') }}
     env:
       MACHINE: ${{ inputs.machine || 'ps2' }}
       CPU: ${{ matrix.cpu }}
