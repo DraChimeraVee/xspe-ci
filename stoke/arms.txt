@@ -1,7 +1,7 @@
 # PAIR ARM
 ppcx86 full
-ppcx86 nooneform
 mipsx86 full
 ppca64 full
 spux86 full
 spua64 full
+vux86 full
