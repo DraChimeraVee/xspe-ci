@@ -51,7 +51,7 @@ jobs:
       - id: what
         env:
           REF: ${{ inputs.sha || (github.event_name == 'pull_request' && 'main') || 'main' }}
-          MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'ps2 ps3:hle ps3:mle') || '' }}
+          MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'ps3:hle ps3:mle ps2') || '' }}
           CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v4","znver4"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
           EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
