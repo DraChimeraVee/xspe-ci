@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SHA: 4c4a1314dec53f85eb12d761cac3f2ccf415ed19
+      SHA: 587ac4552ec009f8e4848897ca79fc92fedd1fcb
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "4c4a1314dec53f85eb12d761cac3f2ccf415ed19", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "587ac4552ec009f8e4848897ca79fc92fedd1fcb", persist-credentials: false }
       - name: The menu and its builder in C
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18 llvm-18 ninja-build librsvg2-bin libvulkan-dev > apt.log 2>&1 || { tail -5 apt.log; exit 1; }
@@ -48,13 +48,6 @@ jobs:
           mkdir -p out; cc=tool/bin/x86_64-w64-mingw32-clang
           $cc -O2 -s @build/xmb-windows/menu.rsp -o out/xspe.exe
           $cc -O2 -s @build/xmb-windows/builder.rsp -o out/xmbtools.exe
-          # the same menu without the keyboard's repair: main's hidraw.c of before it, and without the switch that the repair gives
-          curl -sSfL -o hidraw-before.c https://raw.githubusercontent.com/scarletnx/xspe/53177e833/tools/ctil/resolute/win32/hidraw.c
-          mkdir -p before/win32 && mv hidraw-before.c before/win32/hidraw.c && for d in hid window dos common; do ln -s "$PWD/tools/ctil/resolute/$d" before/$d; done
-          for h in tools/ctil/resolute/win32/*.h; do ln -s "$PWD/$h" before/win32/; done
-          grep -v '^-DCTIL_INPUT_RAWINPUT$' build/xmb-windows/menu.rsp | sed "s#^/.*/win32/hidraw.c#$PWD/before/win32/hidraw.c#" > before.rsp
-          diff build/xmb-windows/menu.rsp before.rsp || true
-          $cc -O2 -s @before.rsp -o out/xspe-before.exe
           printf '#include <stdio.h>\n#include <windows.h>\nint main(int n, char **a) { for (int i = 0; i < n; i++) printf("argument %%d: %%s\\n", i, a[i]); fflush(stdout); Sleep(2500); puts("the end"); return 0; }\n' > kit.c
           $cc -O2 -s kit.c -o out/kit.gba.arm7tdmi.hle.exe
           tool/bin/llvm-readobj --coff-imports out/xspe.exe | grep 'Name:' | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
@@ -75,7 +68,7 @@ jobs:
         timeout-minutes: 2
         run: |
           cd play; mkdir -p games shots; : > "games/Amberlith 1.30.gba"; : > "games/Ação e coração.gba"; : > "games/A disc.cue"
-          printf 'games.0=games\nui.bg=waves\n' > xspe.conf; cp xspe.conf before.conf
+          printf 'games.0=%s\nui.bg=waves\n' "$(cygpath -m "$PWD/games")" > xspe.conf
           r=0; ./xspe.exe --headless . xspe.conf shots > said-once.txt 2>&1 || r=$?; echo "status $r"; cat said-once.txt; ls -la shots
       - name: The window and the keys
         shell: pwsh
@@ -91,22 +84,18 @@ jobs:
           function Key($k, $n = 1) {
             $s = [byte][K]::MapVirtualKey($k, 0); $x = if ($k -ge 0x21 -and $k -le 0x28) { 1 } else { 0 }
             for ($i = 0; $i -lt $n; $i++) { [K]::keybd_event($k, $s, $x, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [K]::keybd_event($k, $s, $x + 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 160 } }
-          $q = Start-Process ./xspe-before.exe -ArgumentList '.', 'before.conf' -PassThru
-          Start-Sleep 6; $q.Refresh(); [K]::SetForegroundWindow($q.MainWindowHandle) | Out-Null; Start-Sleep 1
-          "before: in front $([K]::GetForegroundWindow() -eq $q.MainWindowHandle)"
-          Key 0x28; Key 0x27 2; Start-Sleep 1; Shot '0-before-the-repair'
-          $q.CloseMainWindow() | Out-Null; $q.WaitForExit(8000) | Out-Null; "before: ended $($q.HasExited), status $($q.ExitCode)"
           $p = Start-Process ./xspe.exe -ArgumentList '.', 'xspe.conf' -PassThru -RedirectStandardError said.txt -RedirectStandardOutput out.txt
           Start-Sleep 6; $p.Refresh(); "window $($p.MainWindowHandle) '$($p.MainWindowTitle)'"; [K]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep 1; "in front $([K]::GetForegroundWindow() -eq $p.MainWindowHandle)"
           Start-Sleep 1; Shot '1-start'
-          Key 0x28; Shot '2-down'
-          Key 0x0D; Start-Sleep 1; Shot '3-game-runs'
-          Start-Sleep 3
-          Key 0x27 9; Key 0x0D; Start-Sleep 1; Shot '4-messages'
-          Key 0x1B; Key 0x27; Key 0x28 5; Start-Sleep 1; Shot '5-settings'
-          Key 0x25 9; Key 0x27 2; Start-Sleep 1; Shot '6-handhelds'
-          Key 0x0D; Start-Sleep 1; Shot '7-page'
-          Key 0x1B; Key 0x24; Start-Sleep 1; Shot '8-back'
+          Key 0x23; Key 0x0D; Start-Sleep 1; Shot '2-folders'
+          Key 0x23; Key 0x0D; Start-Sleep 1; Shot '3-browser'
+          Key 0x28; Key 0x0D 1; Start-Sleep 1; Shot '4-up'
+          for ($i = 0; $i -lt 8; $i++) { Key 0x24; Key 0x28; Key 0x0D }
+          Start-Sleep 1; Shot '5-the-top'
+          Key 0x24; Key 0x0D; Start-Sleep 1; Shot '6-first-drive'
+          Key 0x1B 2; Key 0x24; Key 0x28; Key 0x0D; Start-Sleep 1; Shot '7-game-runs'
+          Start-Sleep 3; Key 0x27 9; Key 0x0D; Start-Sleep 1; Shot '8-messages'
+          Key 0x1B
           "still there: $(-not $p.HasExited)"
           $p.CloseMainWindow() | Out-Null; $p.WaitForExit(8000) | Out-Null
           "ended: $($p.HasExited), status $($p.ExitCode)"
