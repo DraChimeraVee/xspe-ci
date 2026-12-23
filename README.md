@@ -9,8 +9,10 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
   through ctil's run cache, so a run does only the cases that load something that changed.
 - `windows.yml`: one lowered library test on a Windows machine (`lib-list.py` finds its files), and `win32.c` compiled for Windows 98 SE.
   By hand: `gh workflow run windows.yml -f sha=<commit> -f tag=x`.
-- `plans.yml`: the plan searches of one machine at one public commit, from an empty cache, for x86-64-v3 and v4, znver4 and znver5, as the
-  assets of a release `plans-<commit>` (`kit-plans.sh` searches, `plan-set.py` packs and lists; a second machine builds from the set first). By hand: `gh workflow run plans.yml -f sha=<commit> -f machine=ps2`.
+- `plans.yml`: the plan searches of the kits in `plan-machines.txt` at one public commit, for x86-64-v3 and v4, znver4 and znver5, as the assets of a
+  release `plans-<commit>`; xspe's `XSPE_PLAN_SET=auto` takes them and proves each plan again. Every half hour for xspe's main, when an input of a
+  plan changed. `kit-plans.sh` searches, `plan-set.py` packs and lists, `plan-lost.py` finds what a set lost, a second machine builds from the set,
+  and `plan-publish.sh` publishes it. By hand: `gh workflow run plans.yml -f machines="ps3:hle ps3:mle"`.
 - `ctil-key.sh`, `.github/actions/ctil`: the ctil that all use, built once for the same sources.
 - No secrets, no games, firmware or keys. Kits, GPU runs and anything that needs a user's files stay on our own machines.
 - `gh run list` shows what a run took.
