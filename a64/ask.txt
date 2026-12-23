@@ -1,5 +1,6 @@
-# main, then the group's part A
+# main and the group's part A once more, then A without the one-form commit, and A without the solver's order
 sha 2e44954645e334b96077c0333cb11ce58471e72a
 sha 2a00193407f60e465086af6fa9517c1adf367b63
+sha cc2856570576ac41a3b0537b4505f7857b954738
+sha 8b244e02c46aa7777d668388f9149372b2341881
 ps3 hle
-gba hle
