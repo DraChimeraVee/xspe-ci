@@ -4,7 +4,6 @@
 name: stoke-measure
 on: { push: { branches: [stoke-measure] } }
 permissions: { contents: read, actions: read }
-concurrency: { group: stoke-measure, cancel-in-progress: false }
 jobs:
   ctil:
     runs-on: ubuntu-24.04
