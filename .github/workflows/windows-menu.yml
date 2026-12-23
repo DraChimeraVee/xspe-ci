@@ -13,11 +13,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      SHA: ebe5b9308bce8b8f27834ca2e75de34b39e70754
+      SHA: bacd140c79064cc3c2b9c3697bb433eb6d841fc4
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "ebe5b9308bce8b8f27834ca2e75de34b39e70754", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "bacd140c79064cc3c2b9c3697bb433eb6d841fc4", persist-credentials: false }
       - name: The menu and its builder in C
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 lld-18 llvm-18 ninja-build librsvg2-bin libvulkan-dev > apt.log 2>&1 || { tail -5 apt.log; exit 1; }
@@ -93,7 +93,7 @@ jobs:
           Start-Sleep 1; Shot '3-the-drives'
           Key 0x24; Key 0x0D; Start-Sleep 1; Shot '4-first-drive'
           Key 0x1B 2; Key 0x24; Key 0x28; Key 0x0D; Start-Sleep 1; Shot '5-game-runs'
-          Start-Sleep 3; Key 0x27 8; Key 0x0D; Start-Sleep 1; Shot '6-messages'
+          Start-Sleep 3; Key 0x27 8; Key 0x0D; Start-Sleep 1; Shot '6-messages'; Key 0x1B
           "still there: $(-not $p.HasExited)"
           $p.CloseMainWindow() | Out-Null; $p.WaitForExit(8000) | Out-Null
           "ended: $($p.HasExited), status $($p.ExitCode)"
