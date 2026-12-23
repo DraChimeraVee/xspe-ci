@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarletnx/xspe
-          ref: 3122a926e63c22069de30a6603dcb2f6b2a61f9b
+          ref: 77154c2ee2237383cc719ee908f121dbc97d1fb3
           path: xspe
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -52,7 +52,7 @@ jobs:
           python - <<'P'
           # DXIL: a byte of the module's body, and one of the pipeline part (PSV0) that has to say the same as the module
           x = open("dx/isel_spvdxil_val.dxo", "rb").read()
-          for n, o, at in (("body-isel_spvdxil_val.dxo", x, 2644), ("psv-isel_spvdxil_val.dxo", x, x.index(b"PSV0") + 12),
+          for n, o, at in (("body-isel_spvdxil_val.dxo", x, 2708), ("psv-isel_spvdxil_val.dxo", x, x.index(b"PSV0") + 12),
                            ("isel_spvdxbc_val.dxbc", open("dx/isel_spvdxbc_val.dxbc", "rb").read(), 9000)):
               b = bytearray(o); b[at] ^= 7; open("damaged-" + n, "wb").write(b)
           P
