@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $kit = "C:/Program Files (x86)/Windows Kits/10/bin"
-          $f = @(Get-ChildItem "$kit/*/x64/*" -Include dxil.dll,dxc.exe,dxcompiler.dll,fxc.exe,d3dcompiler_47.dll -ErrorAction SilentlyContinue) + @(Get-Item C:/Windows/System32/d3dcompiler_47.dll, C:/Windows/System32/d3d11.dll, C:/Windows/System32/d3d10warp.dll -ErrorAction SilentlyContinue)
+          $f = @("dxil.dll","dxc.exe","dxcompiler.dll","fxc.exe","d3dcompiler_47.dll" | ForEach-Object { Get-ChildItem "$kit/*/x64/$_" -ErrorAction SilentlyContinue }) + @(Get-Item C:/Windows/System32/d3dcompiler_47.dll, C:/Windows/System32/d3d11.dll, C:/Windows/System32/d3d10warp.dll -ErrorAction SilentlyContinue)
           foreach ($x in $f) { "{0} | {1} | {2} | {3}" -f $x.FullName, $x.VersionInfo.FileVersion, (Get-AuthenticodeSignature $x).Status, (Get-AuthenticodeSignature $x).SignerCertificate.Subject }
           $d = Get-ChildItem "$kit/*/x64/dxil.dll" | Sort-Object FullName | Select-Object -Last 1
           $c = Get-ChildItem "$kit/*/x64/fxc.exe" | Sort-Object FullName | Select-Object -Last 1
@@ -50,16 +50,20 @@ jobs:
           gcc -O1 -w dx/csrun.c -o csrun.exe -ld3d11
           sha256sum dx/*.dx* xspe/tests/golden/*.dx*
           python - <<'P'
-          for n, at in (("isel_spvdxil_val.dxo", 1500), ("isel_spvdxbc_val.dxbc", 9000)):
-              b = bytearray(open("dx/" + n, "rb").read()); b[at] ^= 0x55; open("damaged-" + n, "wb").write(b)
+          # DXIL: a byte of the module's body, and one of the pipeline part (PSV0) that has to say the same as the module
+          x = open("dx/isel_spvdxil_val.dxo", "rb").read()
+          for n, o, at in (("body-isel_spvdxil_val.dxo", x, 2644), ("psv-isel_spvdxil_val.dxo", x, x.index(b"PSV0") + 12),
+                           ("isel_spvdxbc_val.dxbc", open("dx/isel_spvdxbc_val.dxbc", "rb").read(), 9000)):
+              b = bytearray(o); b[at] ^= 7; open("damaged-" + n, "wb").write(b)
           P
       - name: DXIL, by dxil.dll
         if: always()
         run: |
           test -f "$DXIL_DLL"
-          for f in xspe/tests/golden/isel_spvdxil_val.dxo dx/isel_spvdxil_val.dxo damaged-isel_spvdxil_val.dxo; do
+          for f in xspe/tests/golden/isel_spvdxil_val.dxo dx/isel_spvdxil_val.dxo damaged-body-isel_spvdxil_val.dxo damaged-psv-isel_spvdxil_val.dxo; do
             r=0; ./dxilval.exe "$DXIL_DLL" $f > out.txt 2>&1 || r=$?; echo "$f: exit $r"; head -c 600 out.txt; done
-          ./dxilval.exe "$DXIL_DLL" dx/isel_spvdxil_val.dxo && ! ./dxilval.exe "$DXIL_DLL" damaged-isel_spvdxil_val.dxo
+          ./dxilval.exe "$DXIL_DLL" dx/isel_spvdxil_val.dxo
+          for f in damaged-*.dxo; do if ./dxilval.exe "$DXIL_DLL" $f; then echo "$f is taken"; exit 1; fi; done
       - name: DXBC, by d3dcompiler_47.dll and fxc
         if: always()
         run: |
