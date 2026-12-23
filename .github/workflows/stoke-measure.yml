@@ -3,23 +3,27 @@
 # and with one of them off. stoke/arms.txt: a line "PAIR ARM" for each. Runs on its own branch alone and publishes nothing.
 name: stoke-measure
 on: { push: { branches: [stoke-measure] } }
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 concurrency: { group: stoke-measure, cancel-in-progress: true }
 jobs:
   ctil:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    outputs: { arms: "${{ steps.a.outputs.arms }}", sha: "${{ steps.a.outputs.sha }}" }
+    outputs: { arms: "${{ steps.a.outputs.arms }}", sha: "${{ steps.a.outputs.sha }}", run: "${{ steps.a.outputs.run }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - id: a
         run: |
           echo "sha=$(head -1 .ci/stoke/sha.txt)" >> "$GITHUB_OUTPUT"
+          # stoke/ctil-run.txt: "SHA RUN", an earlier run of this workflow whose ctil is this commit's
+          r=$(sed -n "s/^$(head -1 .ci/stoke/sha.txt) //p" .ci/stoke/ctil-run.txt | tail -1); echo "run=${r:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"; echo "old=$r" >> "$GITHUB_OUTPUT"
           echo "arms=$(grep -v '^#' .ci/stoke/arms.txt | jq -Rnc '[inputs | select(length > 0) | split(" ") | {pair: .[0], arm: .[1]}]')" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - if: steps.a.outputs.old == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ steps.a.outputs.sha }}", path: x, persist-credentials: false }
-      - run: |
+      - if: steps.a.outputs.old == ''
+        run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-18 llvm-18 lld-18 ninja-build libvulkan-dev > apt.log 2>&1 || { tail -5 apt.log; exit 1; }
           cd x; cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DXSPE_MACHINE=ps3 -DXSPE_CPU_MODEL=znver4 \
             -DXSPE_VK_LIMITS=spec -DXSPE_WITH_SDL3=OFF "-DXSPE_NATIVE_CFLAGS=-march=x86-64-v3;-mtune=generic" -DXSPE_CTIL_GPU_BACKENDS=none \
@@ -31,7 +35,8 @@ jobs:
           done; cat build/gen/isel/*.lisp
           for f in $(cat ../.ci/stoke/*.files | sort -u); do [ -f "$f" ] || echo "missing $f"; done
           tar czf ../ctil.tgz build/tools/ctil/ctil build/gen
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - if: steps.a.outputs.old == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: ctil, path: ctil.tgz, retention-days: 3 }
   search:
     needs: ctil
@@ -41,12 +46,12 @@ jobs:
     strategy: { fail-fast: false, max-parallel: 9, matrix: { a: "${{ fromJSON(needs.ctil.outputs.arms) }}" } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ needs.ctil.outputs.sha }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ needs.ctil.outputs.sha }}", path: x, persist-credentials: false } # ctil reads its prelude at the path where it was built
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: ctil }
-      - run: tar xzf ctil.tgz && bash .ci/stoke/run.sh ${{ matrix.a.pair }} ${{ matrix.a.arm }}
+        with: { name: ctil, run-id: "${{ needs.ctil.outputs.run }}", github-token: "${{ github.token }}" }
+      - run: cd x && tar xzf ../ctil.tgz && bash ../.ci/stoke/run.sh ${{ matrix.a.pair }} ${{ matrix.a.arm }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "res-${{ matrix.a.pair }}-${{ matrix.a.arm }}", path: "res", retention-days: 14 }
+        with: { name: "res-${{ matrix.a.pair }}-${{ matrix.a.arm }}", path: "x/res", retention-days: 14 }
