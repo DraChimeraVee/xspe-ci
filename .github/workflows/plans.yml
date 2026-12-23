@@ -147,7 +147,7 @@ jobs:
           [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; exit 0; }
           mkdir the-set && tar xJf tried/set/*.tar.xz -C the-set
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set" || exit
-          { echo '```'; grep 'the set ' plans.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; grep 'the plan set' plans.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "from the set: $(tail -1 plan-seconds) s; searched: $(sed -n 's/^# seconds //p' tried/set/*.list) s" | tee -a "$GITHUB_STEP_SUMMARY"
           diff -rq tried/planfiles planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
           mv tried/set checked
