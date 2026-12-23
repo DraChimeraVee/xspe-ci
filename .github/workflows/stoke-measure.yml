@@ -4,7 +4,7 @@
 name: stoke-measure
 on: { push: { branches: [stoke-measure] } }
 permissions: { contents: read, actions: read }
-concurrency: { group: stoke-measure, cancel-in-progress: true }
+concurrency: { group: stoke-measure, cancel-in-progress: false }
 jobs:
   ctil:
     runs-on: ubuntu-24.04
@@ -43,7 +43,7 @@ jobs:
     name: "${{ matrix.a.pair }} ${{ matrix.a.arm }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 340
-    strategy: { fail-fast: false, max-parallel: 9, matrix: { a: "${{ fromJSON(needs.ctil.outputs.arms) }}" } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { a: "${{ fromJSON(needs.ctil.outputs.arms) }}" } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ needs.ctil.outputs.sha }}", path: x, persist-credentials: false } # ctil reads its prelude at the path where it was built
