@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The plan searches of one machine of scarletnx/xspe at one public commit, from an empty cache, as a set that a build takes instead of searching
-# (xspe's XSPE_PLAN_SET): <machine>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>. Before that, a second
+# (xspe's XSPE_PLAN_SET=auto): <machine>-<mode>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>, and a line in
+# index.tsv of the release plan-sets. Before that, a second
 # machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte. For the fixed processors of xspe's
 # build models. No secret, game, firmware or key is needed. A pull request that changes this does all but the release.
 name: plans
@@ -49,7 +50,7 @@ jobs:
         run: bash .ci/kit-plans.sh "$MACHINE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set"
       - name: The set
         run: |
-          python3 .ci/plan-set.py plan-set set "$MACHINE-$CPU" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" seconds="$plan_seconds" \
+          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" seconds="$plan_seconds" \
             workers="$(nproc)" "searched-on=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "searched in $plan_seconds s with $(nproc) workers" | tee -a "$GITHUB_STEP_SUMMARY"
       # actions/upload-artifact v7.0.2
@@ -81,12 +82,12 @@ jobs:
         with: { name: "planfiles-${{ matrix.cpu }}", path: searched }
       - name: The plans from the set
         run: |
-          mkdir "$MACHINE-$CPU" && tar xJf "taken/$MACHINE-$CPU.tar.xz" -C "$MACHINE-$CPU"
-          bash .ci/kit-plans.sh "$MACHINE" "$CPU" -DXSPE_PLAN_SET="$PWD/$MACHINE-$CPU"
+          mkdir the-set && tar xJf taken/*.tar.xz -C the-set
+          bash .ci/kit-plans.sh "$MACHINE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set"
           { echo "proved in $plan_seconds s"; echo '```'; grep 'of the set' plans.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: The same as the searched ones
         run: |
-          echo "from the set: $plan_seconds s; searched: $(sed -n 's/^# seconds //p' "taken/$MACHINE-$CPU.list") s" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "from the set: $plan_seconds s; searched: $(sed -n 's/^# seconds //p' taken/*.list) s" | tee -a "$GITHUB_STEP_SUMMARY"
           diff -rq searched planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The kit
         run: t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { tail -40 kit.log; exit 1; }; echo "the kit's rest $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -96,6 +97,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency: plan-sets  # one at a time writes the index
     permissions:
       contents: write  # the release, in this repository alone
     steps:
@@ -107,6 +109,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha=$(sed -n 's/^# commit //p' set/*.list | sort -u); [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "the sets are not of one commit: $sha"; exit 1; }
-          gh release view "plans-$sha" > /dev/null 2>&1 || gh release create "plans-$sha" --title "Plans of xspe ${sha:0:9}" \
-            --notes "The kept plan searches of scarletnx/xspe at $sha. Each .list says what its set was searched for, with each search's size and sha256."
+          gh release view "plans-$sha" > /dev/null 2>&1 || gh release create "plans-$sha" --latest=false --title "Plans of xspe ${sha:0:9}" \
+            --notes "The plan searches of scarletnx/xspe at $sha. Each .list says what its set was searched for, with each file's size and sha256."
           gh release upload "plans-$sha" --clobber set/*.tar.xz set/*.list
+          # the index, last: whoever reads a line of it finds its set
+          gh release view plan-sets > /dev/null 2>&1 || gh release create plan-sets --latest=false --title "The index of the plan sets" \
+            --notes "index.tsv: commit, name, sha256 and size of each set's archive, the last one last. xspe's cmake/planset.cmake reads it."
+          gh release download plan-sets -p index.tsv -O was.tsv || : > was.tsv
+          for l in set/*.list; do
+            n=$(basename "$l" .list); awk -F '\t' -v c="$sha" -v n="$n" '$1 == n ".tar.xz" {printf "%s\t%s\t%s\t%s\n", c, n, $3, $2}' "$l"
+          done > new.tsv
+          [ "$(wc -l < new.tsv)" = "$(ls set/*.list | wc -l)" ] || { echo "a list without its archive"; exit 1; }
+          awk -F '\t' 'NR == FNR {new[$1 FS $2] = 1; next} !(($1 FS $2) in new)' new.tsv was.tsv > index.tsv; cat new.tsv >> index.tsv
+          gh release upload plan-sets --clobber index.tsv; tail -5 index.tsv | tee -a "$GITHUB_STEP_SUMMARY"
