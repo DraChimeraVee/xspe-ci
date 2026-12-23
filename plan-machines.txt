@@ -1,0 +1,20 @@
+# The kits whose plans plans.yml searches: XSPE_MACHINE, or XSPE_MACHINE:XSPE_MODE for a machine with more than one here (each with its mode).
+ps1
+ps2
+ps3:hle
+ps3:mle
+psp
+n64
+gc
+wii
+wiiu
+x360
+gba
+nds
+ctr
+nx
+md
+neogeo
+saturn
+jaguar
+sms
