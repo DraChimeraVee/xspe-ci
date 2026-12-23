@@ -62,7 +62,9 @@ jobs:
           test -f "$DXIL_DLL"
           for f in xspe/tests/golden/isel_spvdxil_val.dxo dx/isel_spvdxil_val.dxo damaged-body-isel_spvdxil_val.dxo damaged-psv-isel_spvdxil_val.dxo; do
             r=0; ./dxilval.exe "$DXIL_DLL" $f > out.txt 2>&1 || r=$?; echo "$f: exit $r"; head -c 600 out.txt; done
-          ./dxilval.exe "$DXIL_DLL" dx/isel_spvdxil_val.dxo
+          for f in dx/*.dxo; do
+            r=0; ./dxilval.exe "$DXIL_DLL" $f > out.txt 2>&1 || r=$?; echo "$f: exit $r"; head -c 400 out.txt
+            case $f in dx/refuse-*) [ $r = 1 ];; *) [ $r = 0 ];; esac; done
           for f in damaged-*.dxo; do if ./dxilval.exe "$DXIL_DLL" $f; then echo "$f is taken"; exit 1; fi; done
       - name: DXBC, by d3dcompiler_47.dll and fxc
         if: always()
