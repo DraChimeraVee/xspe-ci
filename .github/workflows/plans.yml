@@ -29,7 +29,7 @@ on:
         type: boolean
         default: true
   pull_request:
-    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'kit-plans.sh']
+    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'kit-plans.sh']
 
 permissions:
   contents: read
@@ -96,6 +96,7 @@ jobs:
           mkdir -p kept; had=$(find kept -type f | wc -l)
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
           echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # after a red run too: what was found is kept
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
