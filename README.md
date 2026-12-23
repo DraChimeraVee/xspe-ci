@@ -10,7 +10,7 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
 - `windows.yml`: one lowered library test on a Windows machine (`lib-list.py` finds its files), and `win32.c` compiled for Windows 98 SE.
   By hand: `gh workflow run windows.yml -f sha=<commit> -f tag=x`.
 - `plans.yml`: the plan searches of one machine at one public commit, from an empty cache, for the fixed processors x86-64-v3 and v4, as the
-  assets of a release `plans-<commit>` (`plan-set.py` packs and lists them). By hand: `gh workflow run plans.yml -f sha=<commit> -f machine=ps2`.
+  assets of a release `plans-<commit>` (`kit-plans.sh` searches, `plan-set.py` packs and lists; a second machine builds from the set first). By hand: `gh workflow run plans.yml -f sha=<commit> -f machine=ps2`.
 - `ctil-key.sh`, `.github/actions/ctil`: the ctil that all use, built once for the same sources.
 - No secrets, no games, firmware or keys. Kits, GPU runs and anything that needs a user's files stay on our own machines.
 - `gh run list` shows what a run took.
