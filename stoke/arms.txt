@@ -1,4 +1,7 @@
 # PAIR ARM
-ppcx86 oneformlog
-mipsx86 oneformlog
-ppca64 oneformlog
+ppcx86 full
+ppcx86 nooneform
+mipsx86 full
+ppca64 full
+spux86 full
+spua64 full
