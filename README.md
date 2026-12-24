@@ -1,12 +1,33 @@
 # xspe-ci
 
+## For everybody who works on xspe: `far.py`
+
+Runs the tools and golden tests of your tree of xspe on GitHub's machines, with your local commits and edits, without a push. Needs git, python3 and `gh auth login`.
+Your own fork gives you your own runners and needs no right here:
+
+1. `gh repo fork DraChimeraVee/xspe-ci --clone`, then once in the browser: your fork, tab Actions, "I understand my workflows, go ahead and enable them".
+   (`plans.yml` has a timetable; GitHub leaves it off in a fork, and it can stay so.)
+2. `export FAR_REPO=YOU/xspe-ci`, and in your tree of xspe, which has a remote that is `scarletnx/xspe`:
+
+```
+python3 PATH/TO/xspe-ci/far.py -- tools/ci/check-machines.py gba:sw
+python3 PATH/TO/xspe-ci/far.py --tests '^eval_' --at COMMIT
+```
+
+The answer is the command's output and exit code; 125 means that it could not run. `--list FILE` runs many commands at once, `--help` says the rest.
+Time: 45 to 60 s for a run beside the work itself, 25 s more for tests; the first run of new ctil sources builds ctil, about 100 s, then your fork keeps it.
+Not every golden test goes there: one that needs a kit, a card or a generated file is named as "NOT RUN".
+Everything in a run (the bundle, the commands, the output) is public.
+
+## The workflows
+
 A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on GitHub's machines instead of ours.
 
 - `machines.yml`: main with the given pull requests merged in, through `tools/ci/check-machines.py`. By hand: `gh workflow run machines.yml -f prs="3851 3867" -f tag=x`.
 - `tests.yml`: golden tests of xspe at one public commit, dealt out to up to 10 machines (`run-list.py`). agent-tools' `shared-test.py` starts it and
   reads the one artifact `results`; by hand it is no use without its list.
 - `sweep.yml`: commands of xspe's own tools (`tools/ci/*`, ctil) at one commit, with what is not pushed yet on top as a git bundle; a list goes
-  out to up to 10 machines (`run-commands.py`). By hand: `gh workflow run sweep.yml -f sha=<commit> -f list='tools/ci/access-sweep.py gba'`.
+  out to up to 10 machines (`run-commands.py`); `golden.py` is its command for golden tests. By hand: `gh workflow run sweep.yml -f sha=<commit> -f list='tools/ci/access-sweep.py gba'`.
 - `machines.yml` also lets xspe's menu read the tree (`menu-reads.sh`, 25 seconds: subleq, nx, ps3): the menu configures a kit with a reader of its own, which knows
   only the CMake commands that it was taught. `FAIL menu: ...` is the tree's fault; `FAIL menu, not by the tree: ...` the runner's.
 - `machines.yml` has two jobs: the machines, and the machines with their recompiler (`rec-cases.py` puts the longest first). Each case goes
