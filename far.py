@@ -3,7 +3,7 @@
 """far.py: commands of xspe's own tools, and its golden tests, on GitHub's machines, as if they had run here.
 
   far.py [-C TREE] [--at COMMIT] -- COMMAND...            a script of the tree's tools/ci, or ctil
-  far.py [-C TREE] [--at COMMIT] --list FILE              one command a line, all in one run, on up to 10 machines
+  far.py [-C TREE] [--at COMMIT] --list FILE              one command a line, all in one run, on up to 10 machines (5 while others wait)
   far.py [-C TREE] [--at COMMIT] --tests REGEX [--machine M] [--parts N]     golden tests whose name matches (ctest -R)
 
 TREE (here) is a git tree of xspe with a remote that is scarletnx/xspe. What it has and GitHub has not goes along: local commits and uncommitted edits;
@@ -22,7 +22,7 @@ import argparse, base64, contextlib, fcntl, glob, hashlib, json, lzma, math, os,
 GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
-LIMIT, LOOK, PARTS = 65000, 6, 10
+LIMIT, LOOK, PARTS, SHARE = 65000, 6, 10, 5  # SHARE: the machines that a run takes while others wait
 WORK = 240  # seconds of commands that a machine gets before there is another one: it runs two at once, and an account has 20 machines for all its runs
 WHO = ['-c', 'user.name=far', '-c', 'user.email=far@localhost', '-c', 'commit.gpgsign=false']
 
@@ -168,7 +168,7 @@ def ci_runs(age=LOOK):
     with state('runs-%s.json' % CI.replace('/', '-')) as d:
         if time.time() - d.get('at', 0) >= age:
             r = run(GH, 'api', '-i', *(['-H', 'If-None-Match: ' + d['etag']] if d.get('etag') else []),
-                    'repos/%s/actions/runs?per_page=50' % CI, check=False)
+                    'repos/%s/actions/runs?per_page=100' % CI, check=False)
             head, _, body = r.stdout.decode(errors='replace').replace('\r', '').partition('\n\n')
             if ' 200' in head.split('\n')[0]:
                 d['etag'] = next((l.split(':', 1)[1].strip() for l in head.split('\n') if l.lower().startswith('etag:')), '')
@@ -184,6 +184,10 @@ def ci_runs(age=LOOK):
 def gh_queue():
     runs = [r[0] for r in ci_runs(20).values()]
     return sum(s == 'in_progress' for s in runs), sum(s not in ('in_progress', 'completed') for s in runs)
+
+
+def most_parts():
+    return SHARE if gh_queue()[1] else PARTS
 
 
 def gh_payload(tree, commands):
@@ -214,7 +218,7 @@ def gh_payload(tree, commands):
             run('git', '-C', tmp, 'bundle', 'create', '-q', tmp + '/b', *refs, *['^' + e for e in edge])
             bundle = base64.b64encode(open(tmp + '/b', 'rb').read()).decode()
     cost = [seconds_of(c) or 60 for c in commands]
-    n = min(PARTS, len(commands) if commands[0][0] == 'golden' else math.ceil(sum(cost) / WORK))
+    n = min(most_parts(), len(commands) if commands[0][0] == 'golden' else math.ceil(sum(cost) / WORK))
     parts, load = [[] for _ in range(n)], [0] * n
     for i in sorted(range(len(commands)), key=lambda i: -cost[i]):
         k = load.index(min(load))
@@ -226,7 +230,8 @@ def gh_payload(tree, commands):
                    tree.name.replace('xspe-', ''), len(commands), 's' * (len(commands) > 1))}
     size = sum(map(len, payload.values()))
     if size > LIMIT:
-        raise Fail('the local commits and edits are %d letters packed, over the %d that a workflow takes: push the branch first' % (size, LIMIT))
+        raise Fail('the local commits and edits are %d letters packed, over the %d that a workflow takes. What is in scarletnx/xspe needs no packing: '
+                   'push the branch there and call again (only the edits are packed then), or name the pushed commit with --at COMMIT (no edits)' % (size, LIMIT))
     if n > 1:
         kept = json.loads(gh('api', 'repos/%s/actions/caches?key=ctil2-%s' % (CI, tree.ctil_key())))
         payload['ctil'] = 'kept' if kept['total_count'] else 'build'
@@ -244,9 +249,11 @@ def on_gh(tree, commands, why):
                                                   ', its ctil is built first', m[0]))
     try:
         time.sleep(15)
+        asked = time.time()
         while True:
             s = ci_runs().get(m[1])
-            if s is None and time.time() - began > 60:
+            if s is None and time.time() - asked > 45:  # not among the newest: asked for alone, which counts
+                asked = time.time()
                 s = json.loads(gh('api', 'repos/%s/actions/runs/%s' % (CI, m[1]), '--jq', '[.status,.conclusion//"",.name]'))
             if s and s[0] == 'completed':
                 break
@@ -317,6 +324,9 @@ def main(argv, others=None):
         signal.signal(s, lambda *_: sys.exit(143))
     tree = Tree(a.folder, a.at)
     if a.tests:
+        if a.parts > most_parts():
+            say('--parts %d: %d, others wait' % (a.parts, SHARE))
+            a.parts = SHARE
         commands = tree.given = [['golden', '-R', a.tests, '--machine', a.machine, '--part', '%d/%d' % (k, a.parts)] for k in range(a.parts)]
     else:
         tree.given = [c for c in ([shlex.split(l, comments=True) for l in open(a.file)] if a.file else [words]) if c]
