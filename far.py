@@ -444,15 +444,16 @@ def answers(tree, commands, mine, need):
         if s is None and time.time() - asked > 45:  # not among the newest: asked for alone
             asked = time.time()
             s = json.loads(gh('api', 'repos/%s/actions/runs/%s' % (CI, number), '--jq', '[.status,.conclusion//"",.path]'))
-        if s and s[0] == 'completed':
+        done = bool(s) and s[0] == 'completed'
+        if done and s[1] == 'success':
             break
-        if s and s[0] and (len(mine['parts']) > 1 or mine['built']):  # a run says 'queued' while some of its jobs are done
-            jobs = ci_jobs(number)
+        if s and s[0] and (done or len(mine['parts']) > 1 or mine['built']):  # a run says 'queued' while some of its jobs are done
+            jobs = ci_jobs(number, 0 if done else 20)
             ours = {k: jobs.get(k, ['', '', 0]) for k in ['ctil'] + ['part (%d)' % k for k in need]}
             red = next((k for k, j in ours.items() if j[1] == 'failure'), '')
             if red:  # a command that fails does not make its job red: this one could not do its work, and the rest of the run may still be in the queue
                 raise Fail('%s could not do its work: %s\n%s' % (red, mine['url'], why_red(ours[red][2])))
-            if all(j[0] == 'completed' for k, j in ours.items() if k != 'ctil'):
+            if done or all(j[0] == 'completed' for k, j in ours.items() if k != 'ctil'):
                 break
         time.sleep(LOOK)
     results = {}
