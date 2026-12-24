@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """run-commands.py --part K --out DIR [--ctil BIN]: part K of the commands in $LIST, in the xspe tree of this folder.
 
-$LIST is one command a line (all of them part 0), or base64 of xz of json: {"commands": [[word...]...], "parts": [[N...]...], "seconds": S}. A command is
+$LIST is one command a line (all of them part 0), or base64 of xz of json: {"commands": [[word...]...], "parts": [[N...]...], "seconds": S, "ctil": true}. A command is
 a script of the tree's tools/ci, with python3 before it or not, or ctil; nothing else is run. The word @CTIL@ is BIN (ctil-bin/ctil); a script that has
 an option --ctil gets it when the command does not say it. Two at once on a machine of four CPUs: a sweep is two evaluators.
 
 DIR gets, for each command, N.out, N.err and N.json: {"command", "exit", "seconds"}; exit 124 is one that took over S seconds. Exit 0 when every
-command of the part ran, whatever it answered: the caller judges."""
-import argparse, base64, concurrent.futures, json, lzma, os, re, shlex, signal, subprocess, sys, time
+command of the part ran, whatever it answered: the caller judges. With "ctil", part 0 gives the ctil back too, as DIR/ctil: the caller has no ctil of
+these sources yet."""
+import argparse, base64, concurrent.futures, json, lzma, os, re, shlex, shutil, signal, subprocess, sys, time
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--part', type=int, required=True)
@@ -61,6 +62,8 @@ def one(n):
 
 
 os.makedirs(a.out, exist_ok=True)
+if job.get('ctil') and a.part == 0:
+    shutil.copy(ctil, a.out)
 rows = []
 with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:
     for n, r in pool.map(one, job['parts'][a.part]):
