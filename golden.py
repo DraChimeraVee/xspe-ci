@@ -25,7 +25,7 @@ r = subprocess.run(['cmake', '-S', src, '-B', build, '-G', 'Ninja', '-DCMAKE_BUI
 if r.returncode:
     sys.exit('golden: the tree does not configure:\n' + r.stdout[-3000:])
 shutil.copy(a.ctil, own)
-every = json.loads(subprocess.run(['ctest', '--test-dir', build, '--show-only=json-v1', '-R', a.regex], stdout=subprocess.PIPE, check=True).stdout)['tests']
+every = json.loads(subprocess.run(['ctest', '--test-dir', build, '--show-only=json-v1', '-R', a.regex, '-FA', '.*'], stdout=subprocess.PIPE, check=True).stdout)['tests']
 
 
 def arg(command, key):

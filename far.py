@@ -126,7 +126,7 @@ class Tree:
             base = w == '--base'
         c = out[1:] if out and out[0] in ('python3', 'python') else out
         if c:
-            c[0] = c[0].removeprefix('@ROOT@/')
+            c[0] = 'ctil' if c[0] == '@CTIL@' else c[0].removeprefix('@ROOT@/')
             out[-len(c):] = c
         if not c or not (c[0] == 'ctil' or re.fullmatch(r'(\./)?tools/ci/[\w.-]+\.(py|sh)', c[0]) and os.path.isfile(os.path.join(self.root, c[0]))):
             raise Fail('not a script of tools/ci nor ctil: %s' % shlex.join(words))
@@ -284,7 +284,7 @@ def kept_ctil(tree):
 def fetch_ctil(tree):
     if not os.path.isfile(kept_ctil(tree)):
         say('no ctil of these sources is here yet: GitHub gives it')
-        on_gh(tree, [['tools/ci/access-sweep.py', '--help']], ' for its ctil')
+        on_gh(tree, [['tools/ci/check-machines.py', '--help']], ' for its ctil')
     if not os.path.isfile(kept_ctil(tree)):
         raise Fail('GitHub gave no ctil for %s' % tree.key)
     return kept_ctil(tree)

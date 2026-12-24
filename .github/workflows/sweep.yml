@@ -72,7 +72,7 @@ jobs:
         with: { base: "${{ inputs.base }}", bundle: "${{ inputs.bundle }}" }
       - name: The commands
         env:
-          LIST: ${{ inputs.list || 'python3 tools/ci/access-sweep.py --help' }}
+          LIST: ${{ inputs.list || 'tools/ci/check-machines.py subleq' }}
           PART: ${{ matrix.part }}
         run: python3 .ci/run-commands.py --part "$PART" --out "$RUNNER_TEMP/out"
       # actions/upload-artifact v7.0.2
