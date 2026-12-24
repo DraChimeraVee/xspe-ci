@@ -87,6 +87,12 @@ jobs:
         run: |
           mkdir -p plans; c() { build/tools/ctil/ctil --set search-cache="$PWD/plans" --workers "$(nproc)" --emit test.c -R win32,dx12 --prefix kit @list.rsp; }
           c 2> first.log || { tail -3 first.log | cut -c1-400; echo "plans kept: $(find plans -type f | wc -l), $(du -sh plans | cut -f1)"; date; c; }
+      - name: Its size, and the text to look at
+        run: |
+          ls -la test.c; awk 'length > m {m = length} END {print NR " lines, the longest " m}' test.c
+          mkdir -p c && xz -T0 -3 -c test.c > c/test.c.xz; free -g | sed -n 2p
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: c, path: c, retention-days: 1 }
       # the toolchain that xspe's own Windows releases are made with, by the address and the sum in its cpmfile.json
       - name: llvm-mingw
         run: |
@@ -112,7 +118,8 @@ jobs:
           TEST: ${{ inputs.test }}
         run: |
           rt=tools/ctil/resolute; mkdir -p out
-          tool/bin/x86_64-w64-mingw32-clang -std=c99 -O2 -ffp-contract=off -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-label \
+          ( while sleep 5; do free -m | sed -n 2p; done ) &
+          timeout 1500 tool/bin/x86_64-w64-mingw32-clang -std=c99 -O2 -ffp-contract=off -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-label \
             -Wno-unused-parameter -Wno-unused-function -Wno-unused-but-set-variable -DCTIL_PREFIX=kit '-DCTIL_ENV_PREFIX="KIT_"' \
             -I$rt/common -I$rt/win32 -I$rt/unix -I$rt/dx12 test.c $rt/win32/win32.c $rt/dx12/dx12.c $rt/dx12/present.c \
             -ld3d12 -ldxgi -ldxguid -static -lpthread -o out/test.exe
