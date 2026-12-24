@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """run-tree.py --part K --out FILE [--build DIR]: part K of $LIST's tree tests, in the configured build tree DIR (build, made by tree.sh).
-run-tree.py --keep [--build DIR]: builds all that the tests of the tree read, but for those that tests-not-there names, and runs none.
+run-tree.py --keep MINUTES [--build DIR]: builds all that the tests of the tree read, but for those that tests-not-there names, and then runs
+the searches that they begin with (their fixtures' setups), no longer than MINUTES: the next one goes on where this one stopped, since each
+search is kept as it ends. Exit 0 all of them ran, 3 the time was over, 1 one did not pass.
 
 $LIST is run-list.py's (base64 of xz of json) with "tree": {"timeout": seconds, "parts": [[name...]...]}. The tests run through the tree's own
 tools/ci/run-tests.py: its map says what each one needs built, its ctest runs them with their fixtures. What cannot be built holds back only
 the tests that need it (ninja -k 0). FILE is run-list.py's result, with "skip" as one more state; the words are ctest's output, or the reason.
 "reads": 1 beside "parts" also writes reads-K.json: {test: what it reads that is built}, for whoever deals the tests out."""
-import argparse, base64, importlib.util, json, lzma, os, re, subprocess, sys, time, types
+import argparse, base64, importlib.util, json, lzma, os, re, signal, subprocess, sys, time, types
 import xml.etree.ElementTree as ET
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--part', type=int)
 ap.add_argument('--out')
-ap.add_argument('--keep', action='store_true')
+ap.add_argument('--keep', type=int, metavar='MINUTES')
 ap.add_argument('--build', default='build')
 a = ap.parse_args()
-if a.keep == (a.part is not None) or (a.part is None) != (a.out is None):
-    ap.error('either --keep, or --part K and --out FILE')
+if (a.keep is None) == (a.part is None) or (a.part is None) != (a.out is None):
+    ap.error('either --keep MINUTES, or --part K and --out FILE')
 HERE, n = os.path.dirname(os.path.realpath(__file__)), os.cpu_count()
 spec = importlib.util.spec_from_file_location('run_tests', os.path.abspath('tools/ci/run-tests.py'))
 rt = importlib.util.module_from_spec(spec)
@@ -46,10 +48,24 @@ def build(names):
     return time.time() - t
 
 
-if a.keep:
+if a.keep is not None:
     rules = [re.compile(l.split(' ')[0]) for l in open(os.path.join(HERE, 'tests-not-there')) if l.strip() and l[0] != '#']
-    build(sorted(x for x in tree.props() if not any(r.fullmatch(x) for r in rules)))
-    sys.exit(0)
+    props = {x: p for x, p in tree.props().items() if not any(r.fullmatch(x) for r in rules)}
+    build(sorted(props))
+    fixtures = {f for p in props.values() for f in p.get('FIXTURES_REQUIRED') or []} - set(rt.at.GATE_FIXTURES)
+    setups = sorted(x for x, p in props.items() if fixtures & set(p.get('FIXTURES_SETUP') or []))
+    print('%d setups, for %d minutes at most' % (len(setups), a.keep), flush=True)
+    t = time.time()
+    run = subprocess.Popen([tree.ctest, '--test-dir', tree.build, '-R', rt.at.ctest_regex(setups), '-j', str(n), '--timeout', '14400',
+                            '--output-on-failure'], start_new_session=True)
+    try:
+        code = 1 if run.wait(a.keep * 60) else 0
+    except subprocess.TimeoutExpired:
+        os.killpg(run.pid, signal.SIGTERM)
+        run.wait()
+        code = 3
+    print('the setups: %s after %.0f s' % (('all ran', 'not all passed', '', 'the time was over')[code], time.time() - t))
+    sys.exit(code)
 
 job = json.loads(lzma.decompress(base64.b64decode(os.environ['LIST'])))['tree']
 names, t0, have = sorted(job['parts'][a.part]), time.time(), set(tree.props())

@@ -42,8 +42,9 @@ runs:
           ~/tree/cc
           ~/tree/runs
           ~/tree/search
-        key: ${{ steps.key.outputs.keep }}
+        key: ${{ steps.key.outputs.keep }}-done
         restore-keys: |
+          ${{ steps.key.outputs.keep }}-
           ${{ steps.key.outputs.ctil }}
           ${{ steps.key.outputs.any }}
     - shell: bash
