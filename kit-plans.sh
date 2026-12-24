@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # kit-plans.sh MACHINE MODE CPU [-D...]: in the xspe tree of this folder, a build for MACHINE in MODE (empty: its own) and the processor CPU
 # (XSPE_CPU_MODEL), its ctil, and
-# the plan files of its kit, in planfiles/. The seconds of that go to plan-seconds, the set's name as xspe's cmake/planset.cmake asks for it
+# the plan files of its kit, in planfiles/. The seconds of that go to plan-seconds, the files that the searches read to plan-reads, the set's name as xspe's cmake/planset.cmake asks for it
 # (machine, mode, processor) to $GITHUB_ENV as SET. ctil itself runs on this machine,
 # whatever processor the plans are for: XSPE_NATIVE_CFLAGS is its own. No plan comes from a published set but the one that -D names.
 set -o pipefail
@@ -20,5 +20,6 @@ echo "${plans[@]}"; t=$SECONDS
 ninja -C build -j 1 "${plans[@]}" 2>&1 | grep -v '^\[' | tail -60 | tee plans.log || exit 1
 for f in "${plans[@]}"; do [ -f "build/$f" ] || { echo "build/$f was not made"; exit 1; }; done
 echo "$((SECONDS - t))" > plan-seconds
+python3 "$(dirname "$0")/plan-reads.py" list build > plan-reads || { cat plan-reads; exit 1; }
 echo "SET=$machine-$(sed -n 's/^XSPE_MODE:[A-Z]*=//p' build/CMakeCache.txt)-$cpu" >> "$GITHUB_ENV"
 mkdir -p planfiles && cd build && cp "${plans[@]}" ../planfiles/
