@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The kept build of scarletnx/xspe's main for its tests: all that they read is built once, and what that made (ccache's files, ctil's runs, the
+# searches) becomes a cache that every tree part of tests.yml begins with. Without it a part builds for ten minutes before its first test.
+# Its name is made from the sources (tree-key.sh): an hour in which none of them changed does nothing. Only this workflow writes such a cache, only
+# from main, and it keeps the newest three. No secret is used. A pull request that changes this builds too, and its cache is its own.
+name: tree
+run-name: "the kept build (${{ inputs.tag || 'main' }})"
+
+on:
+  schedule:
+    - cron: '11 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'a word for the title'
+        default: 'main, by hand'
+  pull_request:
+    paths: ['.github/workflows/tree.yml', '.github/actions/tree/**', 'tree.sh', 'tree-key.sh', 'run-tree.py']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tree-keep-${{ github.ref }}
+
+jobs:
+  keep:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ps3]
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: refs/heads/main, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - id: key
+        env: { MACHINE: "${{ matrix.machine }}" }
+        run: echo "keep=$(sh .ci/tree-key.sh "$MACHINE")" >> "$GITHUB_OUTPUT"; touch "$RUNNER_TEMP/began"
+      # actions/cache v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: have
+        with: { path: "~/tree/cc\n~/tree/runs\n~/tree/search", key: "${{ steps.key.outputs.keep }}", lookup-only: true }
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: ./.ci/.github/actions/tree
+        with: { machine: "${{ matrix.machine }}" }
+      - if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          python3 .ci/run-tree.py --keep
+          du -sm ~/tree/*
+          # what this build did not use stays out; ctil gives a run that is taken the time of now
+          find ~/tree/runs -type f ! -newer "$RUNNER_TEMP/began" -delete
+          CCACHE_DIR=$HOME/tree/cc ccache --evict-older-than 3h > /dev/null
+          du -sm ~/tree/*
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: { path: "~/tree/cc\n~/tree/runs\n~/tree/search", key: "${{ steps.key.outputs.keep }}" }
+
+  prune:
+    needs: keep
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for kind in tree-keep1-ps3- tree-deps1-; do
+            gh cache list --key "$kind" --ref "$GITHUB_REF" --sort created_at --order desc --limit 100 --json id --jq '.[3:][].id' > old
+            n=0; while read -r id; do gh cache delete "$id" || continue; n=$((n + 1)); done < old
+            echo "$kind: $n old ones deleted"
+          done

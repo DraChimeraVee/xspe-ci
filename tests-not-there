@@ -1,0 +1,10 @@
+# Tests of scarletnx/xspe that cannot run on GitHub's machines: REGEX (the whole name) REASON. agent-tools' github-tests.py reads this file before
+# a run and says at its start which of the asked tests are named here; every other test goes there. A test belongs here only when it needs
+# something that those machines cannot have, never because it fails there.
+rdna_fill_hw_.* needs a Radeon card
+amdgpu_.*_hw_.* needs a Radeon card
+amdgpu_grvk_hw needs a Radeon card
+gpu_pair_hw needs two cards
+hostisa_drmfence_hw needs a card's DRM device
+nvrm_.* needs a GeForce card
+d3dkmt_nv_.* needs a GeForce card

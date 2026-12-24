@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Golden tests of scarletnx/xspe at one public commit, those that are ctil on the tree's own files: no kit, no GPU, no generated file, nothing
-# timed. Started by agent-tools' shared-test.py, which chooses the tests, deals them out to the parts, and reads the one file `results`.
+# Tests of scarletnx/xspe at one public commit: no GPU, no console, nobody's files, nothing timed. Two kinds of part, side by side:
+#   part  golden tests that are ctil on the tree's own files. They need no build tree: ctil alone, which the cache has (run-list.py)
+#   tree  every other test: a configured build tree of a machine (the action `tree`), and in it xspe's own tools/ci/run-tests.py (run-tree.py)
+# Started by agent-tools' shared-test.py, which chooses the tests, deals them out to the parts, and reads the one file `results`.
 # LIST is what run-list.py reads. No secret is used; no game, firmware or key is needed; nothing is pushed.
 name: tests
 run-name: "tests at ${{ inputs.sha }} (${{ inputs.tag }})"
@@ -12,11 +14,17 @@ on:
         description: 'the commit of scarletnx/xspe, whole'
         required: true
       list:
-        description: 'the tests: json, xz, base64 (run-list.py)'
+        description: 'the tests: json, xz, base64 (run-list.py, run-tree.py)'
         required: true
       parts:
-        description: 'the parts of the list, a json array: [0,1]'
+        description: 'the parts of the list that are ctil alone, a json array: [0,1]; []: none'
         default: '[0]'
+      trees:
+        description: 'the parts of the list that need a build tree, a json array; []: none'
+        default: '[]'
+      machine:
+        description: 'the machine that the build tree is for (XSPE_MACHINE)'
+        default: ps3
       ctil:
         description: "'build' when the cache may lack this commit's ctil: it is then built once, before the parts"
         default: 'build'
@@ -29,7 +37,7 @@ permissions:
 
 jobs:
   ctil:
-    if: inputs.ctil == 'build'
+    if: inputs.ctil == 'build' && inputs.parts != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -42,7 +50,7 @@ jobs:
 
   part:
     needs: ctil
-    if: ${{ !cancelled() && needs.ctil.result != 'failure' }}
+    if: ${{ !cancelled() && needs.ctil.result != 'failure' && inputs.parts != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -65,8 +73,38 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "part-${{ matrix.part }}", path: "result-*.json", retention-days: 3 }
 
+  tree:
+    if: inputs.trees != '[]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        part: ${{ fromJSON(inputs.trees) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/tree
+        with: { machine: "${{ inputs.machine }}" }
+      - name: The tests
+        env:
+          LIST: ${{ inputs.list }}
+          PART: ${{ matrix.part }}
+        run: python3 .ci/run-tree.py --part "$PART" --out "result-tree-$PART.json"
+      - if: always()
+        run: du -sm ~/tree/* build; ls ~/tree/search ~/tree/runs | head -5; ccache -d ~/tree/cc -s | head -20; df -h / | tail -1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "part-tree-${{ matrix.part }}", path: "result-*.json", retention-days: 3 }
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "logs-${{ matrix.part }}", path: "reads-*.json\nbuild/Testing/run-tests/*.xml", retention-days: 3, if-no-files-found: ignore }
+
   results:
-    needs: part
+    needs: [part, tree]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
