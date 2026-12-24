@@ -34,6 +34,12 @@ if targets:
         print('\n'.join(l for l in r.stdout.splitlines() if not l.startswith('['))[-6000:])
 built = time.time()
 print('built in %.0f s' % (built - t0), flush=True)
+steps = {}
+for l in open(os.path.join(tree.build, '.ninja_log')).read().splitlines()[1:]:
+    start, end, _, out, _ = l.split('\t')
+    steps[(int(start), int(end))] = out
+for (start, end), out in sorted(steps.items(), key=lambda x: x[0][0] - x[0][1])[:25]:
+    print('  %7.1f s from %6.1f  %s' % ((end - start) / 1000, start / 1000, out))
 opts = types.SimpleNamespace(jobs=n, pass_jobs=True, pass_build=True, timeout=job['timeout'])
 states = rt.run(tree, names, opts, []) if names else {}
 bad = rt.report(tree, names, states) if names else []
@@ -60,6 +66,10 @@ for x in names:
 extra = {x: secs.get(x, 0.0) for x in states if x not in res}  # the fixtures' setups, which nobody named
 cpu = next((l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')
 json.dump({'cpu': cpu, 'cpus': n, 'tests': res, 'setups': extra, 'built': built - t0}, open(a.out, 'w'))
+if job.get('reads'):  # what each test of the tree reads that is built, for whoever deals the tests out
+    r = rt.at.Reads(tree.build)
+    r.load()
+    json.dump({x: sorted(r.tests[x]['built_outs']) for x in r.tests}, open('reads-%d.json' % a.part, 'w'))
 count = {s: sum(r[0] == s for r in res.values()) for s in ('pass', 'fail', 'timeout', 'skip')}
 line = 'tree part %d: %d tests, %s; built in %.0f s, all in %.0f s; %s' % (
     a.part, len(res), ', '.join('%d %s' % (v, k) for k, v in count.items() if v), built - t0, time.time() - t0, cpu)
