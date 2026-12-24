@@ -3,7 +3,7 @@
 # searches) becomes a cache that every tree part of tests.yml begins with. Without it a part builds for ten minutes before its first test.
 # The searches that tests begin with take hours after a change of ctil: a run does half an hour of them, keeps what it has, and the next goes on.
 # The cache's name is made from the sources (tree-key.sh): an hour in which none of them changed, all being done, does nothing. Only this workflow
-# writes such a cache, only from main, and it keeps the newest three. No secret is used. A pull request that changes this builds too, and its cache is its own.
+# writes such a cache, only from main; prune.yml keeps the newest three. No secret is used. A pull request that changes this builds too, and its cache is its own.
 name: tree
 run-name: "the kept build (${{ inputs.tag || 'main' }})"
 
@@ -64,21 +64,3 @@ jobs:
         with: { path: "~/tree/cc\n~/tree/runs\n~/tree/search", key: "${{ steps.key.outputs.keep }}-${{ steps.made.outputs.name }}" }
       - if: steps.made.outputs.code == '1'
         run: echo "a search of main does not pass; what ran is kept"; exit 1
-
-  prune:
-    needs: keep
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          for kind in tree-keep1-ps3- tree-deps1-; do
-            gh cache list --key "$kind" --ref "$GITHUB_REF" --sort created_at --order desc --limit 100 --json id --jq '.[3:][].id' > old
-            n=0; while read -r id; do gh cache delete "$id" || continue; n=$((n + 1)); done < old
-            echo "$kind: $n old ones deleted"
-          done
