@@ -118,15 +118,16 @@ class Tree:
                 val = sha
             elif os.path.basename(val) == 'ctil' and '/' in val:
                 val = '@CTIL@'
-            elif val == self.root:
-                val = '.'
-            elif val.startswith(self.root + '/'):
-                val = val[len(self.root) + 1:]
+            elif val == self.root or val.startswith(self.root + '/'):
+                val = '@ROOT@' + val[len(self.root):]
             elif val.startswith('/') and val != '/dev/null':
                 raise Fail('%s is a path of this machine, not of the tree' % val)
             out.append(opt + eq + val)
             base = w == '--base'
         c = out[1:] if out and out[0] in ('python3', 'python') else out
+        if c:
+            c[0] = c[0].removeprefix('@ROOT@/')
+            out[-len(c):] = c
         if not c or not (c[0] == 'ctil' or re.fullmatch(r'(\./)?tools/ci/[\w.-]+\.(py|sh)', c[0]) and os.path.isfile(os.path.join(self.root, c[0]))):
             raise Fail('not a script of tools/ci nor ctil: %s' % shlex.join(words))
         return out

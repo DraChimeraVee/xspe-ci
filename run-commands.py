@@ -3,7 +3,7 @@
 """run-commands.py --part K --out DIR [--ctil BIN]: part K of the commands in $LIST, in the xspe tree of this folder.
 
 $LIST is one command a line (all of them part 0), or base64 of xz of json: {"commands": [[word...]...], "parts": [[N...]...], "seconds": S, "ctil": true}. A command is
-a script of the tree's tools/ci, with python3 before it or not, ctil, or golden (golden.py beside this file); nothing else is run. The word @CTIL@ is BIN (ctil-bin/ctil); a script that has
+a script of the tree's tools/ci, with python3 before it or not, ctil, or golden (golden.py beside this file); nothing else is run. In a word @CTIL@ is BIN (ctil-bin/ctil) and @ROOT@ the tree's folder; a script that has
 an option --ctil gets it when the command does not say it. Two at once on a machine of four CPUs: a sweep is two evaluators.
 
 DIR gets, for each command, N.out, N.err and N.json: {"command", "exit", "seconds"}; exit 124 is one that took over S seconds. Exit 0 when every
@@ -27,7 +27,7 @@ seconds = job.get('seconds', 3600)
 
 def words(command):
     """COMMAND as it is run, or None when it is not one of the tree's tools"""
-    c = [w.replace('@CTIL@', ctil) for w in command]
+    c = [w.replace('@CTIL@', ctil).replace('@ROOT@', os.getcwd()) for w in command]
     if c and c[0] in ('ctil', ctil):
         return [ctil] + c[1:]
     if c and c[0] == 'golden':

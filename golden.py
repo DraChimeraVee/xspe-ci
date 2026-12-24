@@ -19,7 +19,7 @@ own = build + '/tools/ctil/ctil'
 # a test with another property hangs on something else. The fixtures and the order are of a tree that is built: ctil is there already
 ALONE = {'WORKING_DIRECTORY', 'DEPENDS', 'ENVIRONMENT', 'FIXTURES_REQUIRED', 'FIXTURES_SETUP', 'LABELS', 'TIMEOUT', 'PROCESSORS'}
 
-r = subprocess.run(['cmake', '-S', src, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_C_COMPILER=clang-18', '-DXSPE_MACHINE=' + a.machine,
+r = subprocess.run(['cmake', '-S', src, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_C_COMPILER=clang-18', '-DXSPE_MACHINE=' + a.machine, '-DXSPE_ENABLE_TESTING=ON',
                     '-DXSPE_VK_LIMITS=spec', '-DXSPE_WITH_SDL3=OFF', '-DXSPE_NATIVE_CFLAGS=-march=x86-64-v3;-mtune=generic', '-DXSPE_CTIL_GPU_BACKENDS=none'],
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 if r.returncode:
