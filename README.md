@@ -5,6 +5,8 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
 - `machines.yml`: main with the given pull requests merged in, through `tools/ci/check-machines.py`. By hand: `gh workflow run machines.yml -f prs="3851 3867" -f tag=x`.
 - `tests.yml`: golden tests of xspe at one public commit, dealt out to up to 10 machines (`run-list.py`). agent-tools' `shared-test.py` starts it and
   reads the one artifact `results`; by hand it is no use without its list.
+- `sweep.yml`: commands of xspe's own tools (`tools/ci/*`, ctil) at one commit, with what is not pushed yet on top as a git bundle; a list goes
+  out to up to 10 machines (`run-commands.py`). By hand: `gh workflow run sweep.yml -f sha=<commit> -f list='tools/ci/access-sweep.py gba'`.
 - `machines.yml` also lets xspe's menu read the tree (`menu-reads.sh`, 25 seconds: subleq, nx, ps3): the menu configures a kit with a reader of its own, which knows
   only the CMake commands that it was taught. `FAIL menu: ...` is the tree's fault; `FAIL menu, not by the tree: ...` the runner's.
 - `machines.yml` has two jobs: the machines, and the machines with their recompiler (`rec-cases.py` puts the longest first). Each case goes

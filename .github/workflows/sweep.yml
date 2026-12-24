@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Commands of xspe's own tools (tools/ci/*, ctil) at one commit of scarletnx/xspe, one or a list of them, several a machine. What is not public yet
+# comes as a git bundle on top of that commit: local commits, and a last one with the edits that nobody committed, which is taken apart again, so
+# that a tool sees the tree as its author has it. By hand, with LIST in plain lines:
+#   gh workflow run sweep.yml -f sha=<commit> -f list='tools/ci/access-sweep.py gba --file src/sys/gba/bus.lisp'
+# Each command's output, exit code and time come back in the artifacts part-N; the summary has a table. A command that fails does not make the run
+# red, the caller judges: red is a run that could not do its work. No secret is used; no game, firmware or key is needed; nothing is pushed.
+name: sweep
+run-name: "sweep: ${{ inputs.tag || 'its own test' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'the public commit of scarletnx/xspe, whole'
+        required: true
+      list:
+        description: 'the commands: one a line, or json, xz, base64 (run-commands.py)'
+        required: true
+      base:
+        description: 'what origin/main is for the tools, whole; empty: main as it is'
+        default: ''
+      bundle:
+        description: 'git bundle, base64: refs/far/head, refs/far/edits (its child, optional)'
+        default: ''
+      parts:
+        description: 'the parts of the list, a json array: [0,1]'
+        default: '[0]'
+      ctil:
+        description: "'build' when the cache may lack this commit's ctil and there are several parts: it is then built once, before them"
+        default: 'kept'
+      tag:
+        description: 'a word for the title'
+        default: 'by hand'
+  # a change of the workflow tries itself: main of xspe, one short command
+  pull_request:
+    paths: [.github/workflows/sweep.yml, .github/actions/xspe-state/**, run-commands.py]
+
+permissions:
+  contents: read
+
+jobs:
+  ctil:
+    if: inputs.ctil == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/xspe-state
+        with: { base: "${{ inputs.base }}", bundle: "${{ inputs.bundle }}" }
+
+  part:
+    needs: ctil
+    if: ${{ !cancelled() && needs.ctil.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        part: ${{ fromJSON(inputs.parts || '[0]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/xspe-state
+        with: { base: "${{ inputs.base }}", bundle: "${{ inputs.bundle }}" }
+      - name: The commands
+        env:
+          LIST: ${{ inputs.list || 'python3 tools/ci/access-sweep.py --help' }}
+          PART: ${{ matrix.part }}
+        run: python3 .ci/run-commands.py --part "$PART" --out "$RUNNER_TEMP/out"
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with: { name: "part-${{ matrix.part }}", path: "${{ runner.temp }}/out", retention-days: 3 }
