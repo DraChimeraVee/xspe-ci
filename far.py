@@ -28,6 +28,7 @@ GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
 LIMIT, LOOK, PARTS, SHARE = 65000, 6, 10, 5  # SHARE: the machines that a run takes while others wait
+PATIENCE = 60  # the seconds that the first in line waits for as many machines as it wants; then it takes what is free
 QUEUE, MACHINES = 6, 14  # a run is sent while no more than QUEUE runs are queued there and the sweeps have fewer than MACHINES of the account's 20
 AHEAD = 300  # seconds: one or two commands go before a list that has waited here for less
 BLOB = 20000000
@@ -372,7 +373,7 @@ def on_gh(tree, commands, why='', elsewhere=None, ctil=False):
     try:
         with line() as d:
             tidy(d)[me] = mine
-        told, asked = '', time.time() - 15
+        told, asked, ahead = '', time.time() - 15, 0
         while True:
             with line() as d:
                 waits, sent = tidy(d), d['sent']
@@ -383,10 +384,14 @@ def on_gh(tree, commands, why='', elsewhere=None, ctil=False):
             free, reason = 0, 'it is not first in line'
             if first(waits, me):
                 free, reason = room(sent)
-                wants = machines_for(commands)
-                if free >= (wants if commands[0][0] == 'golden' else min(wants, 3)):
+                wants, ahead = machines_for(commands), ahead or time.time()
+                if free >= min(wants, 3) or free > 0 and time.time() - ahead > PATIENCE:
+                    if commands[0][0] == 'golden' and free < wants:  # one part for each machine
+                        commands[:] = [[*c[:-1], '%d/%d' % (k, free)] for k, c in enumerate(commands[:free])]
+                        with line() as d:
+                            tidy(d)[me]['commands'] = commands
                     others = any(k != me and not r.get('run') and r['tree'] != mine['tree'] for k, r in waits.items())
-                    if send(tree, me, min(free, wants if commands[0][0] == 'golden' else SHARE if others or gh_queue()[1] else PARTS), sent):
+                    if send(tree, me, min(free, PARTS if commands[0][0] == 'golden' else SHARE if others or gh_queue()[1] else PARTS), sent):
                         continue
             if elsewhere and len(before) < 3 and not mine.get('by') and time.time() - asked >= 20:
                 asked, other = time.time(), elsewhere(time.time() - began)
