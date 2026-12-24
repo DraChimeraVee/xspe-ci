@@ -4,7 +4,10 @@
 rdna_fill_hw_.* needs a Radeon card
 amdgpu_.*_hw_.* needs a Radeon card
 amdgpu_grvk_hw needs a Radeon card
+rdna_(hsa|sem_gpu|half_gpu|kit_gpu) needs a Radeon card, through ROCm
+isel_sm53rdna_(gpu|bench) needs a Radeon card, through ROCm
 gpu_pair_hw needs two cards
 hostisa_drmfence_hw needs a card's DRM device
-nvrm_.* needs a GeForce card
-d3dkmt_nv_.* needs a GeForce card
+nvrm_(.*_hw|probe) needs a GeForce card
+d3dkmt_nv_(.*_hw|probe|grid5|sem) needs a GeForce card
+audio_alsa_play_.* needs a sound device
