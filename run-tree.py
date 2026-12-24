@@ -7,7 +7,8 @@ search is kept as it ends. Exit 0 all of them ran, 3 the time was over, 1 one di
 
 $LIST is run-list.py's (base64 of xz of json) with "tree": {"timeout": seconds, "parts": [[name...]...]}. The tests run through the tree's own
 tools/ci/run-tests.py: its map says what each one needs built, its ctest runs them with their fixtures. What cannot be built holds back only
-the tests that need it (ninja -k 0). FILE is run-list.py's result, with "skip" as one more state; the words are ctest's output, or the reason.
+the tests that need it (ninja -k 0). FILE is run-list.py's result, with "skip" as one more state; the words are ctest's output, or the reason, and
+the output is a golden test's that differs.
 "reads": 1 beside "parts" also writes reads-K.json: {test: what it reads that is built}, for whoever deals the tests out."""
 import argparse, base64, importlib.util, json, lzma, os, re, signal, subprocess, sys, time, types
 import xml.etree.ElementTree as ET
@@ -95,7 +96,9 @@ for x in names:
         res[x] = ['skip', secs.get(x, 0.0), (why + '\n' + said.get(x, ''))[-600:], '']
     else:
         words = (why + '\n' + said.get(x, '')).strip()
-        res[x] = ['timeout' if words.startswith('Timeout') else 'fail', secs.get(x, 0.0), words[-3500:], '']
+        got = re.search(r'^\s*got: (/\S+)$', words, re.M)  # goldcmp.cmake's word for the output that is not the golden's
+        got = open(got[1], errors='replace').read()[:400000] if got and os.path.isfile(got[1]) else ''
+        res[x] = ['timeout' if words.startswith('Timeout') else 'fail', secs.get(x, 0.0), words[-3500:], got]
 extra = {x: secs.get(x, 0.0) for x in states if x not in res}  # the fixtures' setups, which nobody named
 cpu = next((l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')
 json.dump({'cpu': cpu, 'cpus': n, 'tests': res, 'setups': extra, 'built': built}, open(a.out, 'w'))
