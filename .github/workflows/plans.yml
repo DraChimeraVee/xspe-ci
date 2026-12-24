@@ -4,14 +4,15 @@
 # plan-sets. Before that a second machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte.
 # For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
 #
-# Every half hour it looks at xspe's main, and does nothing when no input of a plan changed since the last commit in the index. A search that an
+# Every half hour, and when a landing asks for it (-f main=true), it looks at xspe's main and searches the kits that main has reached since their last
+# published search: those of whose files one changed (reads.tsv, plan-reads.py). At most ten at once: the machines are everybody's. A search that an
 # earlier run did is found in that run's search cache under its own name, so only what changed is searched.
 # When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
 # begun, are left to the next run. The sets that are there are checked and published.
 # No secret, game, firmware or key is needed. A pull request that changes this does two small machines, one with plans, whose kit it
 # builds too, and one without, and publishes nothing.
 name: plans
-run-name: "plans: ${{ github.event_name == 'schedule' && 'main' || inputs.machines || 'all' }} (${{ github.event_name }})"
+run-name: "plans: ${{ (github.event_name == 'schedule' || inputs.main) && 'main' || inputs.machines || 'all' }} (${{ github.event_name }})"
 
 on:
   schedule:
@@ -30,6 +31,10 @@ on:
       parallel:
         description: 'searches at once, at most; 0: as many as there are machines'
         default: '0'
+      main:
+        description: 'as the timetable: main as it is, and the kits that it reached'
+        type: boolean
+        default: false
       publish:
         description: 'make the release'
         type: boolean
@@ -41,7 +46,7 @@ permissions:
   contents: read
 
 concurrency: # one run for main at a time; the next one takes main as it is then
-  group: plans-${{ github.event_name == 'schedule' && 'main' || github.run_id }}
+  group: plans-${{ (github.event_name == 'schedule' || inputs.main) && 'main' || github.run_id }}
 
 jobs:
   what:  # the one commit of all the jobs, and the jobs
@@ -56,24 +61,27 @@ jobs:
         with: { persist-credentials: false }
       - id: what
         env:
-          REF: ${{ inputs.sha || (github.event_name == 'pull_request' && 'main') || 'main' }}
+          REF: ${{ inputs.main && 'main' || inputs.sha || (github.event_name == 'pull_request' && 'main') || 'main' }}
           MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'sms jaguar') || '' }}
           CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v3"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
-          EVENT: ${{ github.event_name }}
+          MAIN: ${{ github.event_name == 'schedule' || inputs.main }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           x=https://github.com/scarletnx/xspe.git
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
-          if [ "$EVENT" = schedule ] && gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null; then
-            last=$(tail -1 index.tsv | cut -f1); git clone -q --filter=blob:none --no-checkout "$x" xspe
-            if git -C xspe diff --quiet "$last" "$sha" -- src/core src/isel src/isa 'src/sys/*/*.cmake' 'src/sys/*/start.lisp' src/rec/files.cmake src/files.cmake \
-                tools/btil tools/ctil cmake CMakeLists.txt; then
-              echo "no input of a plan changed from ${last:0:9} to ${sha:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          m=$(python3 plan-matrix.py "$MACHINES" "$CPUS")
+          if [ "$MAIN" = true ]; then
+            git clone -q --filter=blob:none --no-checkout "$x" xspe
+            if gh release download plan-sets -p reads.tsv -O reads.tsv 2> /dev/null; then
+              m=$(cd xspe && python3 ../plan-reads.py jobs ../reads.tsv "$sha" <<< "$m")
+              [ "$(jq '.include | length' <<< "$m")" != 0 ] || { echo "main at ${sha:0:9} reaches no kit since its last search" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+            else
+              echo "no list of what the sets were searched from, so each kit is searched" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           fi
-          m=$(python3 plan-matrix.py "$MACHINES" "$CPUS"); { echo "sha=$sha"; echo "matrix=$m"; } >> "$GITHUB_OUTPUT"
+          { echo "sha=$sha"; echo "matrix=$m"; } >> "$GITHUB_OUTPUT"
           echo "scarletnx/xspe at $sha, $(jq '.include | length' <<< "$m") sets" >> "$GITHUB_STEP_SUMMARY"
 
   search:
@@ -84,7 +92,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.parallel || '0') || 256 }}
+      max-parallel: ${{ fromJSON(inputs.parallel || '0') || (github.event_name == 'schedule' || inputs.main) && 10 || 256 }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
@@ -94,7 +102,7 @@ jobs:
         with: { path: .ci, persist-credentials: false }
       - name: Are these still main's searches
         id: main
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.main
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
@@ -142,7 +150,6 @@ jobs:
         id: set
         if: steps.main.outputs.old != '1'
         run: |
-          [ -n "$(ls plan-set)" ] || { echo "$SET: this kit has no plans to search" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
           mapfile -t gone < <(sed 's/^/lost=/' lost); mapfile -t reads < <(sed 's/^/read=/' plan-reads)
           python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" "${gone[@]}" "${reads[@]}" seconds="$(tail -1 plan-seconds)" \
             workers="$(nproc)" "searched-on=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -170,7 +177,7 @@ jobs:
         with: { pattern: "try-${{ matrix.machine }}-${{ matrix.mode || '*' }}-${{ matrix.cpu }}", path: tried, merge-multiple: true }
       - name: The plans from the set
         run: |
-          [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; exit 0; }
+          [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; [ ! -d tried/set ] || mv tried/set checked; exit 0; }
           mkdir the-set && tar xJf tried/set/*.tar.xz -C the-set
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set" || exit
           { echo '```'; grep 'the plan set' plans.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
