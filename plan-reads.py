@@ -47,11 +47,26 @@ def changed(old, new):
     return {f for _, f in d}, {os.path.dirname(f) for s, f in d if s == 'A' and f.startswith('src/isa/')}
 
 
+@functools.cache
+def here(commit):
+    """whether the checkout has COMMIT or can fetch it: that of a set may have been a branch's, which is gone"""
+    ask = ['git', 'cat-file', '-e', commit + '^{commit}']
+    if subprocess.run(ask, capture_output=True).returncode == 0:
+        return True
+    subprocess.run(['git', 'fetch', '-q', '--depth', '1', 'origin', commit], capture_output=True)
+    if subprocess.run(ask, capture_output=True).returncode == 0:
+        return True
+    print('%s, which sets were searched at, is nowhere now: their kits are searched' % commit[:9], file=sys.stderr)
+    return False
+
+
 def stays(reads, name, new):
     mine = [f for s, f in table(reads).items() if fnmatch.fnmatchcase(s, name)]
     for files in mine:
         at = [f[2:] for f in files if f.startswith('# ')]
         if len(at) != 1:
+            return False
+        if not here(at[0]):
             return False
         differ, folders = changed(at[0], new)
         if differ & files or folders & {os.path.dirname(f) for f in files}:

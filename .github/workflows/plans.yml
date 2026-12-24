@@ -75,7 +75,8 @@ jobs:
           if [ "$MAIN" = true ]; then
             git clone -q --filter=blob:none --no-checkout "$x" xspe
             if gh release download plan-sets -p reads.tsv -O reads.tsv 2> /dev/null; then
-              m=$(cd xspe && python3 ../plan-reads.py jobs ../reads.tsv "$sha" <<< "$m")
+              m=$(cd xspe && python3 ../plan-reads.py jobs ../reads.tsv "$sha" <<< "$m" 2> ../gone) || { cat gone; exit 1; }
+              cat gone | tee -a "$GITHUB_STEP_SUMMARY"
               [ "$(jq '.include | length' <<< "$m")" != 0 ] || { echo "main at ${sha:0:9} reaches no kit since its last search" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
             else
               echo "no list of what the sets were searched from, so each kit is searched" | tee -a "$GITHUB_STEP_SUMMARY"
