@@ -24,6 +24,9 @@ on:
       cpus:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
+      parallel:
+        description: 'searches at once, at most; 0: as many as there are machines'
+        default: '0'
       publish:
         description: 'make the release'
         type: boolean
@@ -78,6 +81,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '0') || 256 }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
