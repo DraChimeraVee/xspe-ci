@@ -34,7 +34,7 @@ on:
         default: 'by hand'
   # a change of the workflow tries itself: main of xspe, one short command
   pull_request:
-    paths: [.github/workflows/sweep.yml, .github/actions/xspe-state/**, run-commands.py]
+    paths: [.github/workflows/sweep.yml, .github/actions/xspe-state/**, run-commands.py, golden.py]
 
 permissions:
   contents: read
