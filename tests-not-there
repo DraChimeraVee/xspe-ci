@@ -11,3 +11,6 @@ hostisa_drmfence_hw needs a card's DRM device
 nvrm_(.*_hw|probe) needs a GeForce card
 d3dkmt_nv_(.*_hw|probe|grid5|sem) needs a GeForce card
 audio_alsa_play_.* needs a sound device
+present_(clearint|mxcubemipint) needs a build for one card, with that card's Vulkan limits
+vk_limits_device needs a build for one card, with that card's Vulkan limits
+isameas_x86 measures a processor's cycles, so it needs one that nobody else uses meanwhile
