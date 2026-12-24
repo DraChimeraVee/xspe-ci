@@ -9,16 +9,29 @@ runs:
   steps:
     - shell: bash
       run: |
-        t=$SECONDS
+        t=$SECONDS; log=$RUNNER_TEMP/apt.log
+        # A download may crawl on one machine while the others have it in 20 s (457 s once): past its LIMIT it begins again with what it
+        # has, from another server perhaps, and the third time without a limit.
+        within() {
+          local limit=$1; shift
+          for limit in "$limit" "$limit" 0; do
+            sudo timeout -k 5 "$limit" "$@" >> "$log" 2>&1 && return
+            echo "$1 $2 $3 did not end well in $limit s (0: no limit), at $((SECONDS - t)) s"; tail -3 "$log"
+          done
+          tail -20 "$log"; return 1
+        }
         # xspe is built with clang 23, which Ubuntu 26.04 does not have
         sudo install -d /etc/apt/keyrings
-        curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+        curl -sSfL --max-time 20 --retry 3 --retry-all-errors https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
         echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq --no-install-recommends clang-23 lld-23 llvm-23 libclang-rt-23-dev ninja-build nasm ccache gcc-multilib \
-          libvulkan-dev mesa-vulkan-drivers vulkan-tools spirv-tools glslang-tools librsvg2-bin libmpfr-dev libgmp-dev libdrm-dev netpbm \
-          libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libxcb-xinput-dev libxcb-xtest0-dev libx11-xcb-dev libpipewire-0.3-dev libwayland-dev wayland-protocols libxkbcommon-dev libasound2-dev libpulse-dev \
-          > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
+        within 60 apt-get update -qq; echo "the lists: $((SECONDS - t)) s"
+        programs="
+          clang-23 lld-23 llvm-23 libclang-rt-23-dev ninja-build nasm ccache gcc-multilib libvulkan-dev mesa-vulkan-drivers vulkan-tools
+          spirv-tools glslang-tools librsvg2-bin libmpfr-dev libgmp-dev libdrm-dev netpbm libx11-dev libxext-dev libxrandr-dev libxi-dev
+          libxcursor-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libxcb-xinput-dev libxcb-xtest0-dev
+          libx11-xcb-dev libpipewire-0.3-dev libwayland-dev wayland-protocols libxkbcommon-dev libasound2-dev libpulse-dev"
+        within 90 apt-get install -y -qq --no-install-recommends --download-only $programs; echo "their files: $((SECONDS - t)) s"
+        sudo apt-get install -y -qq --no-install-recommends $programs >> "$log" 2>&1 || { tail -20 "$log"; exit 1; }
         echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
         # a screen's picture in memory given to the server as a dma-buf (window_dispmem)
         sudo chmod a+rw /dev/udmabuf
