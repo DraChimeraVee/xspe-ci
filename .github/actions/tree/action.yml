@@ -17,9 +17,11 @@ runs:
         sudo apt-get update -qq
         sudo apt-get install -y -qq --no-install-recommends clang-23 lld-23 llvm-23 libclang-rt-23-dev ninja-build nasm ccache gcc-multilib \
           libvulkan-dev mesa-vulkan-drivers vulkan-tools spirv-tools glslang-tools librsvg2-bin libmpfr-dev libgmp-dev libdrm-dev netpbm \
-          libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxcb1-dev libxcb-xinput-dev libxcb-xtest0-dev libx11-xcb-dev libpipewire-0.3-dev libwayland-dev wayland-protocols libxkbcommon-dev libasound2-dev libpulse-dev \
+          libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libxcb1-dev libxcb-shm0-dev libxcb-randr0-dev libxcb-render0-dev libxcb-present-dev libxcb-xinput-dev libxcb-xtest0-dev libx11-xcb-dev libpipewire-0.3-dev libwayland-dev wayland-protocols libxkbcommon-dev libasound2-dev libpulse-dev \
           > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
         echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+        # a screen's picture in memory given to the server as a dma-buf (window_dispmem)
+        if sudo modprobe udmabuf; then sudo chmod a+rw /dev/udmabuf; else echo "this kernel has no udmabuf"; fi
         echo "the programs: $((SECONDS - t)) s"
     - id: key
       shell: bash
