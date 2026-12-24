@@ -4,10 +4,10 @@
 # macOS window, whose authors have a Mac and whose readers have none. The machine has a GPU of Apple's virtual machines: what it draws says
 # that the calls are right, not what a real card draws. No plan is searched (XSPE_ISEL_SUPEROPT=OFF), so nothing here says how fast a kit is.
 # Read: the run's conclusion and its summary; the artifact "logs" has all of them. Started by hand; nothing is pushed, no secret is used, no
-# game, firmware or key is needed. A pull request that changes this file builds a small kit of main.
+# game, firmware or key is needed. A pull request that changes this file builds the nx kit of main, one of the few machines that Metal is described for.
 #   gh workflow run mac.yml -f sha=<the commit, whole> -f machine=nx -f gpu=mtl -f tests='^(present_mtl_|air_)' -f tag=x
 name: mac
-run-name: "mac: ${{ inputs.machine || 'gb' }} ${{ inputs.gpu || 'mtl' }} at ${{ inputs.sha || 'main' }} (${{ inputs.tag || github.event_name }})"
+run-name: "mac: ${{ inputs.machine || 'nx' }} ${{ inputs.gpu || 'mtl' }} at ${{ inputs.sha || 'main' }} (${{ inputs.tag || github.event_name }})"
 
 on:
   workflow_dispatch:
@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 180
     env:
       SHA: ${{ inputs.sha }}
-      MACHINE: ${{ inputs.machine || 'gb' }}
+      MACHINE: ${{ inputs.machine || 'nx' }}
       GPU: ${{ inputs.gpu || 'mtl' }}
       TESTS: ${{ github.event_name == 'pull_request' && '^(present_mtl_|air_)' || inputs.tests }}
     steps:
