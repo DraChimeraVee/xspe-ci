@@ -26,5 +26,5 @@ runs:
     - uses: ./.ci/.github/actions/ctil
     - shell: bash
       run: |
-        if git rev-parse -q --verify refs/far/edits > /dev/null; then git reset -q refs/far/head; fi
+        if git rev-parse -q --verify refs/far/edits > /dev/null; then git reset -q refs/far/edits^; fi
         git status --short -- src tools tests cmake | head -40
