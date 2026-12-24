@@ -6,7 +6,8 @@
 #
 # Every half hour it looks at xspe's main, and does nothing when no input of a plan changed since the last commit in the index. A search that an
 # earlier run did is found in that run's search cache under its own name (all that it read), so only what changed is searched.
-# No secret, game, firmware or key is needed. A pull request that changes this does two machines, builds their kits too, and publishes nothing.
+# No secret, game, firmware or key is needed. A pull request that changes this does two small machines, one with plans, whose kit it
+# builds too, and one without, and publishes nothing.
 name: plans
 run-name: "plans: ${{ github.event_name == 'schedule' && 'main' || inputs.machines || 'all' }} (${{ github.event_name }})"
 
@@ -24,6 +25,9 @@ on:
       cpus:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
+      parallel:
+        description: 'searches at once, at most; 0: as many as there are machines'
+        default: '0'
       publish:
         description: 'make the release'
         type: boolean
@@ -51,8 +55,8 @@ jobs:
       - id: what
         env:
           REF: ${{ inputs.sha || (github.event_name == 'pull_request' && 'main') || 'main' }}
-          MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'ps3:hle ps3:mle ps2') || '' }}
-          CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v4","znver4"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
+          MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'sms jaguar') || '' }}
+          CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v3"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
           EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -78,6 +82,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '0') || 256 }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
@@ -153,7 +158,7 @@ jobs:
           diff -rq tried/planfiles planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
           mv tried/set checked
       - name: The kit
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && hashFiles('build/CMakeCache.txt') != ''
         run: t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { tail -40 kit.log; exit 1; }; echo "the kit's rest $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "checked-${{ env.SET }}", path: checked, retention-days: 7, if-no-files-found: ignore }
