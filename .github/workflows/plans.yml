@@ -123,14 +123,16 @@ jobs:
           key: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-
       - name: The searches
+        id: search
         if: steps.main.outputs.old != '1'
         run: |
-          mkdir -p kept; had=$(find kept -type f | wc -l)
+          mkdir -p kept; had=$(find kept -type f | wc -l); find kept -type f | sort > names
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
           echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      # after a red run too: what was found is kept
-      - if: always() && steps.main.outputs.old != '1'
+          ! find kept -type f | sort | cmp -s names || echo "new=0" >> "$GITHUB_OUTPUT"
+      # after a red run too: what was found is kept. Not when all of it was there: the folder that was fetched stays the newest
+      - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.new != '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: kept
