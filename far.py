@@ -193,8 +193,8 @@ def ci_runs(age=None):
 
 
 def ci_jobs(number, age=20):
-    """{job: [status, conclusion]} of a run; the job of part K is 'part (K)'"""
-    return ask('actions/runs/%s/jobs?per_page=100' % number, lambda b: {x['name']: [x['status'], x['conclusion'] or ''] for x in b['jobs']}, age)
+    """{job: [status, conclusion, number]} of a run; the job of part K is 'part (K)'"""
+    return ask('actions/runs/%s/jobs?per_page=100' % number, lambda b: {x['name']: [x['status'], x['conclusion'] or '', x['id']] for x in b['jobs']}, age)
 
 
 def gh_queue(age=20):
@@ -425,6 +425,16 @@ def on_gh(tree, commands, why='', elsewhere=None, ctil=False):
             say('stopped, and the run there cancelled')
 
 
+def why_red(job):
+    """the lines of a job's log that say why it failed"""
+    log = run(GH, 'api', '--allow-escape-sequences', 'repos/%s/actions/jobs/%s/logs' % (CI, job), check=False)
+    if log.returncode:
+        log = run(GH, 'api', 'repos/%s/actions/jobs/%s/logs' % (CI, job), check=False)
+    lines = [re.sub(r'^\S+Z ', '', l) for l in log.stdout.decode(errors='replace').split('\n')]
+    at = next((k for k, l in enumerate(lines) if l.startswith('##[error]')), len(lines))
+    return '\n'.join(l for l in lines[max(0, at - 6):at + 1] if not l.startswith(('##[group]', '##[endgroup]')))
+
+
 def answers(tree, commands, mine, need):
     """waits until the parts NEED of the run are done, and gives COMMANDS' results"""
     number, asked = mine['run'], time.time()
@@ -436,9 +446,13 @@ def answers(tree, commands, mine, need):
             s = json.loads(gh('api', 'repos/%s/actions/runs/%s' % (CI, number), '--jq', '[.status,.conclusion//"",.path]'))
         if s and s[0] == 'completed':
             break
-        if s and s[0] == 'in_progress' and len(mine['parts']) > len(need):
+        if s and s[0] and (len(mine['parts']) > 1 or mine['built']):  # a run says 'queued' while some of its jobs are done
             jobs = ci_jobs(number)
-            if all(jobs.get('part (%d)' % k, [''])[0] == 'completed' for k in need):
+            ours = {k: jobs.get(k, ['', '', 0]) for k in ['ctil'] + ['part (%d)' % k for k in need]}
+            red = next((k for k, j in ours.items() if j[1] == 'failure'), '')
+            if red:  # a command that fails does not make its job red: this one could not do its work, and the rest of the run may still be in the queue
+                raise Fail('%s could not do its work: %s\n%s' % (red, mine['url'], why_red(ours[red][2])))
+            if all(j[0] == 'completed' for k, j in ours.items() if k != 'ctil'):
                 break
         time.sleep(LOOK)
     results = {}
@@ -458,13 +472,13 @@ def answers(tree, commands, mine, need):
             os.replace(place + '.%d' % os.getpid(), place)
     missing = [k for k in range(len(commands)) if k not in results]
     if missing:
-        log = run(GH, 'run', 'view', number, '--repo', CI, '--log-failed', check=False).stdout.decode(errors='replace').strip().split('\n')[-12:]
-        raise Fail('%d of %d commands have no result, the run is %s: %s\n%s' % (len(missing), len(commands), ' '.join(filter(None, s[:2])), mine['url'], '\n'.join(log)))
+        red = next((j[2] for j in ci_jobs(number, 0).values() if j[1] == 'failure'), 0)
+        raise Fail('%d of %d commands have no result, the run is %s: %s\n%s' % (len(missing), len(commands), ' '.join(filter(None, s[:2])), mine['url'], why_red(red) if red else ''))
     return [results[k] for k in range(len(commands))]
 
 
 def ran(host, tree, commands, waited, seconds):
-    """one line of ran.tsv: when it ended, where, the tree, its commands, the seconds in line and in all"""
+    """one line of ran.tsv: when it ended, where, the tree, its commands, the seconds in line (-1: not known) and in all"""
     with open(os.path.join(STATE, 'ran.tsv'), 'a') as f:
         f.write('%s\t%s\t%s\t%d\t%.0f\t%.0f\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'), host, tree.name, len(commands), waited, seconds))
 
@@ -487,7 +501,7 @@ def fetch_ctil(tree):
 # ---------------------------------------------------------------- the call
 
 def main(argv, others=None):
-    """OTHERS: more places than GitHub, for a caller of this file: its hosts, choose(tree, commands), run(host, tree, commands, why, state) and
+    """OTHERS: more places than GitHub, for a caller of this file: its hosts, choose(tree, commands, host asked for, a list?), run(host, tree, commands, why, state) and
     room(tree, commands, waited): None or (host, why, state), a place that would start them now"""
     global CI
     words = argv[argv.index('--') + 1:] if '--' in argv else []
@@ -501,6 +515,7 @@ def main(argv, others=None):
     ap.add_argument('--repo', default=CI)
     if others:
         ap.add_argument('--host', default='auto', choices=['auto', 'gh', *others.hosts])
+        ap.add_argument('--only', default=os.environ.get('FAR_ONLY'), choices=['gh', *others.hosts])
     a = ap.parse_args(argv[:argv.index('--')] if '--' in argv else argv)
     if bool(words) + bool(a.file) + bool(a.tests) != 1:
         raise Fail('one of these: -- COMMAND..., --list FILE, --tests REGEX')
@@ -521,17 +536,19 @@ def main(argv, others=None):
     if not commands:
         raise Fail('%s has no command' % a.file)
     host, why, state = 'gh', '', None
+    if others and a.only not in (None, '', 'gh', *(() if a.tests else others.hosts)):
+        raise Fail('--only (or FAR_ONLY) %s: %s' % (a.only, '--tests is for GitHub alone' if a.only in others.hosts else 'one of gh, ' + ', '.join(others.hosts)))
     if others and not a.tests:
-        host, why, state = others.choose(tree, commands) if a.host == 'auto' else (a.host, '', None)
+        host, why, state = (a.only, '', None) if a.only else others.choose(tree, commands, a.host, bool(a.file))
     results = None
     if host == 'gh':
-        results = on_gh(tree, commands, why, (lambda waited: others.room(tree, commands, waited)) if others and a.host == 'auto' and not a.tests else None)
+        results = on_gh(tree, commands, why, (lambda waited: others.room(tree, commands, waited)) if others and not a.only and a.host != 'gh' and not a.tests else None)
         if isinstance(results, tuple):
             host, why, state = results
     if host != 'gh':
         began = time.time()
         results = others.run(host, tree, commands, why, state)
-        ran(host, tree, commands, 0, time.time() - began)
+        ran(host, tree, commands, min(r.get('waited', -1) for r in results), time.time() - began)
     for c, r in zip(commands, results):
         if len(commands) > 1:
             print('$ ' + shlex.join(c), flush=True)

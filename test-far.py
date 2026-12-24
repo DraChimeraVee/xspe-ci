@@ -29,7 +29,8 @@ def gh(words):
         if words[:2] == ['workflow', 'run']:
             p = json.load(sys.stdin)
             job = json.loads(lzma.decompress(base64.b64decode(p['list'])))
-            r = {'id': 100 + len(d['runs']), 'job': job, 'at': now, 'jobs': [{'name': 'part (%d)' % k, 'sent': now, 'takes': sum(float(job['commands'][n][-1]) for n in part)}
+            r = {'id': 100 + len(d['runs']), 'job': job, 'at': now, 'jobs': [{'name': 'part (%d)' % k, 'sent': now, 'takes': sum(float(job['commands'][n][-1]) for n in part),
+                                                                        **({'red': 'failure'} if any('red' in job['commands'][n] for n in part) else {})}
                                                                          for k, part in enumerate(job['parts'])]}
             d['runs'].append(r)
             out = 'https://github.com/x/y/actions/runs/%d' % r['id']
@@ -39,18 +40,20 @@ def gh(words):
             r = next(r for r in d['runs'] if str(r['id']) == words[2])
             k, to = int(words[words.index('-n') + 1][5:]), words[words.index('-D') + 1]
             os.makedirs(to)
-            for n in r['job']['parts'][k] if says(r['jobs'][k]) == 'completed' else []:
+            for n in r['job']['parts'][k] if says(r['jobs'][k]) == 'completed' and 'red' not in r['jobs'][k] else []:
                 c = r['job']['commands'][n]
                 open('%s/%d.out' % (to, n), 'w').write(' '.join(c) + '\n')
                 open('%s/%d.err' % (to, n), 'w').close()
                 json.dump({'exit': 0, 'seconds': float(c[-1])}, open('%s/%d.json' % (to, n), 'w'))
         elif words[0] == 'api' and 'jobs?' in words[-1]:
             r = next(r for r in d['runs'] if str(r['id']) == words[-1].split('/')[-2])
-            out = 'HTTP/2 200 OK\n\n' + json.dumps({'jobs': [{'name': j['name'], 'status': says(j), 'conclusion': 'success'} for j in r['jobs']]})
+            out = 'HTTP/2 200 OK\n\n' + json.dumps({'jobs': [{'name': j['name'], 'status': says(j), 'conclusion': j.get('red', 'success') if says(j) == 'completed' else None, 'id': 7} for j in r['jobs']]})
         elif words[0] == 'api' and 'runs?' in words[-1]:
             out = 'HTTP/2 200 OK\n\n' + json.dumps({'workflow_runs': [{'id': r['id'], 'status': r['status'], 'conclusion': '', 'path': '.github/workflows/sweep.yml'} for r in d['runs']]})
             d['most queued'] = max(d['most queued'], sum(r['status'] == 'queued' for r in d['runs']))
             d['most used'] = max(d['most used'], sum(says(j) != 'completed' for r in d['runs'] for j in r['jobs']))
+        elif words[0] == 'api' and words[-1].endswith('/logs'):
+            out = '2026-01-01T00:00:00.1Z the state is broken\n2026-01-01T00:00:00.2Z ##[error]Process completed with exit code 1.\n'
         elif words[0] == 'api' and 'caches?' in words[-1]:
             out = '{"total_count": 1}'
         json.dump(d, open(place + '/runs', 'w'))
@@ -162,6 +165,16 @@ def test_parts():
     first.communicate(timeout=60)
     sizes = [len(r['jobs']) for r in w.runs()['runs']]
     check('a list of three on three machines, answers in its order', sizes[1:] == [3] and [l.split()[-1] for l in out[0].split('\n') if l.startswith('tools/')] == ['6', '6', '1'], (sizes, out))
+
+
+def test_red():
+    """a part that could not do its work is told with its text, while the rest of the run still goes"""
+    w = World(3)
+    open(w.at + '/list', 'w').write('tools/ci/check-machines.py red 1\ntools/ci/check-machines.py 90\n')
+    t = time.time()
+    c = w.call(w.tree('a'), '--list', w.at + '/list', WORK=60)
+    out = c.communicate(timeout=60)
+    check('a red part is told at once, with its text', c.returncode == 125 and 'the state is broken' in out[1] and time.time() - t < 40, (c.returncode, out, time.time() - t))
 
 
 if __name__ == '__main__':
