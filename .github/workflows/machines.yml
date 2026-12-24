@@ -2,8 +2,10 @@
 # Does every machine of scarletnx/xspe still load and lower? main with the given pull requests merged into it, in their order, checked by
 # xspe's own tools/ci/check-machines.py. Started by hand or by tools/land.sh; nothing is pushed, no secret is used, no game, firmware or
 # key is needed. Read: the run's conclusion, and the summary (which PR conflicts, which machine fails).
-# Two jobs side by side: the machines (plain), and the machines with their recompiler (rec). They share nothing but ctil. The run passes when
-# both do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first.
+# Five jobs side by side: the tree's list of cards and platforms (plain), its recompilers (rec), and every machine in every mode, as the machines
+# themselves name them (modes, in three parts: about three minutes each with nothing kept from an earlier run). They share nothing but ctil. The run
+# passes when all do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first; one that does not know
+# the modes yet leaves theirs empty, and says so.
 # The first also lets xspe's menu read the tree (menu-reads.sh); a line of it that says "not by the tree" is about the runner.
 name: machines
 run-name: "machines: ${{ inputs.prs || 'main' }} (${{ inputs.tag }})"
@@ -30,9 +32,9 @@ permissions:
 jobs:
   machines:
     strategy:
-      fail-fast: false  # each half says all that fails in it
+      fail-fast: false  # each job says all that fails in it
       matrix:
-        half: [plain, rec]
+        half: [plain, rec, modes-1of3, modes-2of3, modes-3of3]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -61,14 +63,20 @@ jobs:
             else echo "**#$p at $h conflicts:** $(git diff --name-only --diff-filter=U | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"; exit 3; fi
           done
 
-      - name: What this half checks
+      - name: What this job checks
         id: half
         env:
           HALF: ${{ matrix.half }}
           CASES: ${{ inputs.cases }}
         run: |
           which=; ! grep -q -- "'--which'" tools/ci/check-machines.py || which=1
-          if [ "$HALF" = plain ]; then run=1; [ -n "$which" ] && [ -z "$CASES" ] && args="--which plain" || args=$CASES
+          modes=; ! grep -q -- "'modes'" tools/ci/check-machines.py || modes=1
+          if [ "${HALF%-*}" = modes ]; then
+            n=${HALF#modes-}
+            if [ -n "$modes" ] && [ -z "$CASES" ]; then run=1 args="--which modes --part ${n%of*}/${n#*of}"
+            elif [ -n "$CASES" ]; then run= args=; echo "$HALF: nothing, the first job has the cases named" >> "$GITHUB_STEP_SUMMARY"
+            else run= args=; echo "$HALF: nothing, this tree's check-machines.py does not know the modes" >> "$GITHUB_STEP_SUMMARY"; fi
+          elif [ "$HALF" = plain ]; then run=1; [ -n "$which" ] && [ -z "$CASES" ] && args="--which plain" || args=$CASES
           elif [ -n "$which" ] && [ -z "$CASES" ]; then run=1 args=rec
           else run= args=; echo "rec: nothing, the first job has it all" >> "$GITHUB_STEP_SUMMARY"; fi
           { echo "run=$run"; echo "args=$args"; } >> "$GITHUB_OUTPUT"
@@ -97,7 +105,7 @@ jobs:
         env:
           ARGS: ${{ steps.half.outputs.args }}
         run: |
-          # the longest first; every file through the reader (check-reads.py) is the first half's
+          # the longest first; every file through the reader (check-reads.py) is the first job's
           [ "$ARGS" != rec ] || ARGS=$(python3 .ci/rec-cases.py tools/ci/check-machines.py)
           mkdir -p runs; nproc; free -m | sed -n 2p; names() { find runs -type f -printf '%P\n' | sort | sha256sum; }; had=$(names)
           # shellcheck disable=SC2086
