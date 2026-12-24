@@ -20,7 +20,7 @@ runs:
         if [ -n "$BUNDLE" ]; then
           case "$BUNDLE" in
             blob:*[!0-9a-f]*) echo "bundle is not a blob: $BUNDLE"; exit 2;;
-            blob:*) gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/${BUNDLE#blob:}" > "$RUNNER_TEMP/far.bundle";;
+            blob:*) gh api "repos/$GITHUB_REPOSITORY/git/blobs/${BUNDLE#blob:}" --jq .content | base64 -d > "$RUNNER_TEMP/far.bundle";;  # gh refuses to print raw bytes
             *) base64 -d <<< "$BUNDLE" > "$RUNNER_TEMP/far.bundle";;
           esac
           git fetch -q "$RUNNER_TEMP/far.bundle" '+refs/far/*:refs/far/*'
