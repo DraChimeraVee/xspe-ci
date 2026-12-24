@@ -8,6 +8,10 @@ import base64, collections, json, lzma, os, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def takes(c):
+    return 1.0 if '/' in c[-1] else float(c[-1])
+
+
 def gh(words):
     import fcntl
     place = os.environ['FAKE']
@@ -29,7 +33,7 @@ def gh(words):
         if words[:2] == ['workflow', 'run']:
             p = json.load(sys.stdin)
             job = json.loads(lzma.decompress(base64.b64decode(p['list'])))
-            r = {'id': 100 + len(d['runs']), 'job': job, 'at': now, 'jobs': [{'name': 'part (%d)' % k, 'sent': now, 'takes': sum(float(job['commands'][n][-1]) for n in part),
+            r = {'id': 100 + len(d['runs']), 'job': job, 'at': now, 'jobs': [{'name': 'part (%d)' % k, 'sent': now, 'takes': sum(takes(job['commands'][n]) for n in part),
                                                                         **({'red': 'failure'} if any('red' in job['commands'][n] for n in part) else {})}
                                                                          for k, part in enumerate(job['parts'])]}
             d['runs'].append(r)
@@ -44,7 +48,7 @@ def gh(words):
                 c = r['job']['commands'][n]
                 open('%s/%d.out' % (to, n), 'w').write(' '.join(c) + '\n')
                 open('%s/%d.err' % (to, n), 'w').close()
-                json.dump({'exit': 0, 'seconds': float(c[-1])}, open('%s/%d.json' % (to, n), 'w'))
+                json.dump({'exit': 0, 'seconds': takes(c)}, open('%s/%d.json' % (to, n), 'w'))
         elif words[0] == 'api' and 'jobs?' in words[-1]:
             r = next(r for r in d['runs'] if str(r['id']) == words[-1].split('/')[-2])
             out = 'HTTP/2 200 OK\n\n' + json.dumps({'jobs': [{'name': j['name'], 'status': says(j), 'conclusion': j.get('red', 'success') if says(j) == 'completed' else None, 'id': 7} for j in r['jobs']]})
@@ -165,6 +169,19 @@ def test_parts():
     first.communicate(timeout=60)
     sizes = [len(r['jobs']) for r in w.runs()['runs']]
     check('a list of three on three machines, answers in its order', sizes[1:] == [3] and [l.split()[-1] for l in out[0].split('\n') if l.startswith('tools/')] == ['6', '6', '1'], (sizes, out))
+
+
+def test_patience():
+    """who wants more machines than are free takes what there is after a while; golden tests are split anew for it"""
+    w = World(3)
+    long = w.call(w.tree('a'), *command(30), MACHINES=3)
+    time.sleep(1.5)
+    t = time.time()
+    c = w.call(w.tree('b'), '--tests', 'x', '--parts', '4', MACHINES=3, PATIENCE=3)
+    out = c.communicate(timeout=60)
+    long.terminate()
+    long.communicate(timeout=20)
+    check('golden tests take the two machines that are free', c.returncode == 0 and [x[-1] for x in w.runs()['runs'][1]['job']['commands']] == ['0/2', '1/2'] and out[0].count('$ golden') == 2 and time.time() - t < 30, out)
 
 
 def test_red():
