@@ -15,14 +15,21 @@ It needs git, python3 and gh, logged in as somebody who may start workflows ther
 How. HEAD, and the edits as one more commit made with an index of its own: the tree, its index and its refs stay as they are. There the edits are taken apart
 again, so git shows HEAD and a changed tree, as here; origin/main is this clone's, and what --base names goes too. It all travels as a git bundle in the
 workflow's inputs (LIMIT letters), or as a loose blob of the repository. The repository is public, and so are its logs. Refused: an untracked file that is binary or large, and an added line with
-this machine's name or its home folder. All callers share one look a LOOK seconds, which costs GitHub's count of requests nothing while nothing changed (ETag).
-State: ~/.local/state/far (runs-*.json; times.json: the seconds that a command took; ctil/KEY: the ctils that came back, by their sources)."""
-import argparse, base64, contextlib, fcntl, glob, hashlib, json, lzma, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
+this machine's name or its home folder.
+
+The line. What would only be queued there waits here (QUEUE, MACHINES), and the first in line sends. What waits from the same tree in the same state goes in the
+same run, and each caller takes its own answers. A run is cancelled when the last caller that waits for it is stopped. All callers share their looks at GitHub,
+one a LOOK seconds, which cost its count of requests nothing while nothing changed (ETag).
+State: ~/.local/state/far (line-*.json and line/: who waits, or has a run there; get/: GitHub's last answers; ran.tsv: what ran, where, how long it waited;
+times.json: the seconds that a command took; ctil/KEY: the ctils that came back, by their sources). Its test is test-far.py."""
+import argparse, base64, concurrent.futures, contextlib, fcntl, glob, hashlib, json, lzma, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
 
 GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
 LIMIT, LOOK, PARTS, SHARE = 65000, 6, 10, 5  # SHARE: the machines that a run takes while others wait
+QUEUE, MACHINES = 6, 14  # a run is sent while no more than QUEUE runs are queued there and the sweeps have fewer than MACHINES of the account's 20
+AHEAD = 300  # seconds: one or two commands go before a list that has waited here for less
 BLOB = 20000000
 WORK = 240  # seconds of commands that a machine gets before there is another one: it runs two at once, and an account has 20 machines for all its runs
 WHO = ['-c', 'user.name=far', '-c', 'user.email=far@localhost', '-c', 'commit.gpgsign=false']
@@ -46,8 +53,8 @@ def run(*args, data=None, env=None, timeout=120, cwd=None, check=True):
 @contextlib.contextmanager
 def state(name):
     """the json file NAME of STATE, alone: what the caller changes in it is written back"""
-    os.makedirs(STATE, exist_ok=True)
     path = os.path.join(STATE, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         d = {}
@@ -164,35 +171,46 @@ def gh(*args, data=None, timeout=90, tries=3):
     raise Fail('gh %s: %s' % (' '.join(args[:2]), words[-300:]))
 
 
-def ci_runs(age=LOOK):
-    """{run: [status, conclusion, workflow]} of CI's newest runs, no older than AGE seconds"""
-    with state('runs-%s.json' % CI.replace('/', '-')) as d:
+def ask(path, keep, age):
+    """KEEP of GitHub's answer for PATH under the repository, no older than AGE seconds"""
+    with state('get/%s.json' % re.sub(r'\W+', '-', CI + '-' + path)) as d:
         if time.time() - d.get('at', 0) >= age:
-            r = run(GH, 'api', '-i', *(['-H', 'If-None-Match: ' + d['etag']] if d.get('etag') else []),
-                    'repos/%s/actions/runs?per_page=100' % CI, check=False)
+            r = run(GH, 'api', '-i', *(['-H', 'If-None-Match: ' + d['etag']] if d.get('etag') else []), 'repos/%s/%s' % (CI, path), check=False)
             head, _, body = r.stdout.decode(errors='replace').replace('\r', '').partition('\n\n')
             if ' 200' in head.split('\n')[0]:
                 d['etag'] = next((l.split(':', 1)[1].strip() for l in head.split('\n') if l.lower().startswith('etag:')), '')
-                d['runs'] = {str(x['id']): [x['status'], x['conclusion'] or '', x['name']] for x in json.loads(body)['workflow_runs']}
-                d['at'] = time.time()
+                d['is'], d['at'] = keep(json.loads(body)), time.time()
             elif ' 304' in head.split('\n')[0]:
                 d['at'] = time.time()
             elif time.time() - d.get('at', 0) > 180:
-                raise Fail('GitHub does not say how its runs are: %s' % (r.stderr.decode(errors='replace').strip()[-200:] or head.split('\n')[0]))
-        return dict(d.get('runs', {}))
+                raise Fail('GitHub does not say %s: %s' % (path, r.stderr.decode(errors='replace').strip()[-200:] or head.split('\n')[0]))
+        return d.get('is', {})
 
 
-def gh_queue():
-    runs = [r[0] for r in ci_runs(20).values()]
+def ci_runs(age=None):
+    """{run: [status, conclusion, workflow file]} of the newest runs"""
+    return ask('actions/runs?per_page=100', lambda b: {str(x['id']): [x['status'], x['conclusion'] or '', x['path']] for x in b['workflow_runs']}, LOOK if age is None else age)
+
+
+def ci_jobs(number, age=20):
+    """{job: [status, conclusion, number]} of a run; the job of part K is 'part (K)'"""
+    return ask('actions/runs/%s/jobs?per_page=100' % number, lambda b: {x['name']: [x['status'], x['conclusion'] or '', x['id']] for x in b['jobs']}, age)
+
+
+def gh_queue(age=20):
+    runs = [r[0] for r in ci_runs(age).values()]
     return sum(s == 'in_progress' for s in runs), sum(s not in ('in_progress', 'completed') for s in runs)
 
 
-def most_parts():
-    return SHARE if gh_queue()[1] else PARTS
+def machines_for(commands):
+    """how many machines COMMANDS would keep busy"""
+    if commands[0][0] == 'golden':
+        return len(commands)
+    return min(PARTS, math.ceil(sum(seconds_of(c) or 60 for c in commands) / WORK))
 
 
-def gh_payload(tree, commands):
-    mine = [tree.top] + [b for b in dict.fromkeys(tree.bases)]
+def gh_payload(tree, commands, bases, n):
+    mine = [tree.top] + bases
     lines = tree.git('rev-list', '--boundary', *mine, '--not', '--remotes=' + tree.remote).split()
     local, edge = [l for l in lines if l[0] != '-'], [l[1:] for l in lines if l[0] == '-']
     sha = next((c for c in tree.git('rev-list', '--first-parent', '-n', '2000', tree.top).split() if c not in set(local)), '')
@@ -212,14 +230,13 @@ def gh_payload(tree, commands):
             with open(tmp + '/objects/info/alternates', 'w') as f:
                 f.write(tree.git('rev-parse', '--path-format=absolute', '--git-path', 'objects') + '\n')
             refs = {'edits': tree.edits} if tree.edits else {'head': tree.head}
-            refs.update(('base%d' % i, b) for i, b in enumerate(tree.bases))
+            refs.update(('base%d' % i, b) for i, b in enumerate(bases))
             refs = {'refs/far/' + k: v for k, v in refs.items() if v in local}
             for k, v in refs.items():
                 run('git', '-C', tmp, 'update-ref', k, v)
             run('git', '-C', tmp, 'bundle', 'create', '-q', tmp + '/b', *refs, *['^' + e for e in edge])
             bundle = base64.b64encode(open(tmp + '/b', 'rb').read()).decode()
     cost = [seconds_of(c) or 60 for c in commands]
-    n = min(most_parts(), len(commands) if commands[0][0] == 'golden' else math.ceil(sum(cost) / WORK))
     parts, load = [[] for _ in range(n)], [0] * n
     for i in sorted(range(len(commands)), key=lambda i: -cost[i]):
         k = load.index(min(load))
@@ -239,52 +256,232 @@ def gh_payload(tree, commands):
     if n > 1:
         kept = json.loads(gh('api', 'repos/%s/actions/caches?key=ctil2-%s' % (CI, tree.ctil_key())))
         payload['ctil'] = 'kept' if kept['total_count'] else 'build'
-    return payload
+    return payload, parts
 
 
-def on_gh(tree, commands, why):
-    began, payload = time.time(), gh_payload(tree, commands)
-    said = gh('workflow', 'run', WORKFLOW, '--repo', CI, '--ref', REF, '--json', data=json.dumps(payload).encode(), tries=1)
-    m = re.search(r'https://github\.com/\S+/actions/runs/(\d+)', said)
-    if not m:
-        raise Fail('gh started a run and did not say which: %s' % said.strip()[-200:])
-    parts = len(json.loads(payload['parts']))
-    say('on GitHub%s, %d machine%s, at %s%s%s: %s' % (why, parts, 's' * (parts > 1), tree.head[:9], ' with edits' if tree.edits else '', '' if payload['ctil'] == 'kept' else
-                                                  ', its ctil is built first', m[0]))
+def line():
+    """who waits here or has a run there: {'waits': {ID: request}, 'sent': {run: [time, machines]}}. ID sorts by the time; a request is its caller's as long as
+    the file line/ID is locked. In it: tree, commands, bases, small; by: the ID that sends it now; then run, url, at (its first command's place), parts, or error"""
+    return state('line-%s.json' % CI.replace('/', '-'))
+
+
+def alive(name):
     try:
-        time.sleep(15)
-        asked = time.time()
+        with open(os.path.join(STATE, 'line', name)) as f:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def tidy(d):
+    waits = d.setdefault('waits', {})
+    for k in [k for k in waits if not alive(k)]:
+        del waits[k]
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(STATE, 'line', k))
+    for r in waits.values():
+        if r.get('by') and r['by'] not in waits:
+            del r['by']
+    d['sent'] = {k: v for k, v in d.get('sent', {}).items() if time.time() - v[0] < 7200}
+    return waits
+
+
+def waiting():
+    """how many wait here"""
+    with line() as d:
+        return sum(not r.get('run') for r in tidy(d).values())
+
+
+def room(sent):
+    """(machines that a run may have now, why not more)"""
+    runs = ci_runs()
+    new = {k: v[1] for k, v in sent.items() if k not in runs and time.time() - v[0] < 90}  # GitHub does not list them yet
+    queued = sum(r[0] not in ('in_progress', 'completed') for r in runs.values()) + len(new)
+    if queued > QUEUE:
+        return 0, '%d runs are queued there' % queued
+
+    def busy(k):
+        parts = sent.get(k, [0, 1])[1]
+        if k in sent and parts == 1:
+            return 1
+        jobs = ci_jobs(k)  # the parts are listed when the ctil before them is built
+        return sum(j[0] != 'completed' for j in jobs.values()) if any(j.startswith('part') for j in jobs) else parts
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        used = sum(new.values()) + sum(pool.map(busy, [k for k, r in runs.items() if r[0] != 'completed' and r[2].endswith('/' + WORKFLOW)]))
+    return MACHINES - used, 'sweeps have %d of the %d machines that they may have' % (used, MACHINES)
+
+
+def first(waits, me):
+    """ME is the next to send: nobody is before it, and nobody sends now, whose run is not counted yet"""
+    return not any(r.get('by') or k < me and not r.get('run') and not r.get('error') for k, r in waits.items())
+
+
+def send(tree, me, free, sent):
+    """the first in line: sends its commands, and those of the others of this tree, on at most FREE machines. False when somebody else sent since SENT"""
+    with line() as d:
+        waits = tidy(d)
+        if waits[me].get('run') or not first(waits, me) or d['sent'].keys() != sent.keys():
+            return False
+        ours = [me] + [k for k in sorted(waits) if k != me and waits[k]['tree'] == waits[me]['tree'] and not waits[k].get('run') and not waits[k].get('error')]
+        alone = [k for k in ours if waits[k]['long']]
+        ours = [me] if me in alone else [k for k in ours if k not in alone]
+        for k in ours:
+            waits[k]['by'] = me
+        requests = [dict(waits[k]) for k in ours]
+    answer = {}
+    try:
+        commands = [c for r in requests for c in r['commands']]
+        payload, parts = gh_payload(tree, commands, list(dict.fromkeys(b for r in requests for b in r['bases'])), min(free, machines_for(commands)))
+        said = gh('workflow', 'run', WORKFLOW, '--repo', CI, '--ref', REF, '--json', data=json.dumps(payload).encode(), tries=1)
+        m = re.search(r'https://github\.com/\S+/actions/runs/(\d+)', said)
+        if not m:
+            raise Fail('gh started a run and did not say which: %s' % said.strip()[-200:])
+        answer = {'run': m[1], 'url': m[0], 'parts': parts, 'built': payload['ctil'] == 'build', 'with': len(ours) - 1}
+    except (Fail, subprocess.TimeoutExpired) as e:
+        answer = {'error': str(e)}
+    finally:
+        with line() as d:
+            waits, at = tidy(d), 0
+            for k, r in zip(ours, requests):
+                if k in waits:
+                    waits[k].update({**answer, 'at': at} if answer else {})
+                    waits[k].pop('by', None)
+                at += len(r['commands'])
+            if 'run' in answer:
+                d['sent'][answer['run']] = [time.time(), len(answer['parts'])]
+        for f in glob.glob(os.path.join(STATE, 'get', '*')):
+            with contextlib.suppress(OSError):
+                if time.time() - os.path.getmtime(f) > 86400:
+                    os.unlink(f)
+    return True
+
+
+def on_gh(tree, commands, why='', elsewhere=None, ctil=False):
+    """COMMANDS' results, or (host, why, state) from ELSEWHERE(seconds waited): another place with room for them, asked for while they wait here"""
+    began, small = time.time(), len(commands) <= 2
+    me = '%020d-%d' % (time.time_ns() - AHEAD * 10**9 * small, os.getpid())
+    os.makedirs(os.path.join(STATE, 'line'), exist_ok=True)
+    held = open(os.path.join(STATE, 'line', me), 'w')
+    fcntl.flock(held, fcntl.LOCK_EX)
+    # what may take long does not make others wait for it, and golden tests have a build folder to themselves
+    long = commands[0][0] == 'golden' or max(seconds_of(c) or 0 for c in commands) > WORK
+    mine = {'tree': [tree.root, tree.top, tree.main, REF], 'commands': commands, 'bases': tree.bases, 'long': long}
+    try:
+        with line() as d:
+            tidy(d)[me] = mine
+        told, asked = '', time.time() - 15
         while True:
-            s = ci_runs().get(m[1])
-            if s is None and time.time() - asked > 45:  # not among the newest: asked for alone, which counts
-                asked = time.time()
-                s = json.loads(gh('api', 'repos/%s/actions/runs/%s' % (CI, m[1]), '--jq', '[.status,.conclusion//"",.name]'))
-            if s and s[0] == 'completed':
+            with line() as d:
+                waits, sent = tidy(d), d['sent']
+            mine = waits[me]
+            if mine.get('run') or mine.get('error'):
                 break
-            time.sleep(LOOK)
-    except BaseException:
-        run(GH, 'run', 'cancel', m[1], '--repo', CI, check=False)
-        say('stopped, and the run there cancelled')
-        raise
+            before = [k for k in waits if k < me and not waits[k].get('run') and not waits[k].get('error')]
+            free, reason = 0, 'it is not first in line'
+            if first(waits, me):
+                free, reason = room(sent)
+                wants = machines_for(commands)
+                if free >= (wants if commands[0][0] == 'golden' else min(wants, 3)):
+                    others = any(k != me and not r.get('run') and r['tree'] != mine['tree'] for k, r in waits.items())
+                    if send(tree, me, min(free, wants if commands[0][0] == 'golden' else SHARE if others or gh_queue()[1] else PARTS), sent):
+                        continue
+            if elsewhere and len(before) < 3 and not mine.get('by') and time.time() - asked >= 20:
+                asked, other = time.time(), elsewhere(time.time() - began)
+                if other:
+                    with line() as d:
+                        if not d['waits'].get(me, {}).get('by') and not d['waits'].get(me, {}).get('run'):
+                            d['waits'].pop(me, None)
+                            return other
+            if not told:
+                told = 'waits here for GitHub, %d before it: %s' % (len(before), reason if not before else room(sent)[1])
+                say(told)
+            time.sleep(1 if free > 0 or any(r.get('by') for r in waits.values()) else LOOK)
+        if mine.get('error'):
+            raise Fail(mine['error'])
+        number, at = mine['run'], mine['at']
+        waited, need = time.time() - began, sorted({k for k, p in enumerate(mine['parts']) if set(p) & set(range(at, at + len(commands)))} | ({0} if ctil else set()))
+        parts = len(mine['parts'])
+        say('on GitHub%s, %d machine%s%s%s, at %s%s%s: %s' % (
+            why, parts, 's' * (parts > 1), ', one run with %d other call%s of this tree' % (mine['with'], 's' * (mine['with'] > 1)) if mine['with'] else '',
+            ', after %.0f s here' % waited if waited > 30 else '', tree.head[:9], ' with edits' if tree.edits else '', ', its ctil is built first' if mine['built'] else '', mine['url']))
+        results = answers(tree, commands, mine, need)
+        ran('gh', tree, commands, waited, time.time() - began)
+        say('%.0f s from the call to the answer' % (time.time() - began))
+        return results
+    finally:
+        last = False
+        with line() as d:
+            gone = tidy(d).pop(me, {})
+            if gone.get('run') and sys.exc_info()[0] and not issubclass(sys.exc_info()[0], Fail):
+                last = all(r.get('run') != gone['run'] for r in d['waits'].values())
+        held.close()
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(STATE, 'line', me))
+        if last:
+            run(GH, 'run', 'cancel', gone['run'], '--repo', CI, check=False)
+            say('stopped, and the run there cancelled')
+
+
+def why_red(job):
+    """the lines of a job's log that say why it failed"""
+    log = run(GH, 'api', '--allow-escape-sequences', 'repos/%s/actions/jobs/%s/logs' % (CI, job), check=False)
+    if log.returncode:
+        log = run(GH, 'api', 'repos/%s/actions/jobs/%s/logs' % (CI, job), check=False)
+    lines = [re.sub(r'^\S+Z ', '', l) for l in log.stdout.decode(errors='replace').split('\n')]
+    at = next((k for k, l in enumerate(lines) if l.startswith('##[error]')), len(lines))
+    return '\n'.join(l for l in lines[max(0, at - 6):at + 1] if not l.startswith(('##[group]', '##[endgroup]')))
+
+
+def answers(tree, commands, mine, need):
+    """waits until the parts NEED of the run are done, and gives COMMANDS' results"""
+    number, asked = mine['run'], time.time()
+    time.sleep(min(15, 2 * LOOK))
+    while True:
+        s = ci_runs().get(number)
+        if s is None and time.time() - asked > 45:  # not among the newest: asked for alone
+            asked = time.time()
+            s = json.loads(gh('api', 'repos/%s/actions/runs/%s' % (CI, number), '--jq', '[.status,.conclusion//"",.path]'))
+        done = bool(s) and s[0] == 'completed'
+        if done and s[1] == 'success':
+            break
+        if s and s[0] and (done or len(mine['parts']) > 1 or mine['built']):  # a run says 'queued' while some of its jobs are done
+            jobs = ci_jobs(number, 0 if done else 20)
+            ours = {k: jobs.get(k, ['', '', 0]) for k in ['ctil'] + ['part (%d)' % k for k in need]}
+            red = next((k for k, j in ours.items() if j[1] == 'failure'), '')
+            if red:  # a command that fails does not make its job red: this one could not do its work, and the rest of the run may still be in the queue
+                raise Fail('%s could not do its work: %s\n%s' % (red, mine['url'], why_red(ours[red][2])))
+            if done or all(j[0] == 'completed' for k, j in ours.items() if k != 'ctil'):
+                break
+        time.sleep(LOOK)
     results = {}
     with tempfile.TemporaryDirectory(prefix='far-') as tmp:
-        with contextlib.suppress(Fail):
-            gh('run', 'download', m[1], '--repo', CI, '-D', tmp, timeout=300)
+        for k in need:
+            with contextlib.suppress(Fail):
+                gh('run', 'download', number, '--repo', CI, '-n', 'part-%d' % k, '-D', '%s/part-%d' % (tmp, k), timeout=300)
         for f in glob.glob(tmp + '/part-*/*.json'):
             r = json.load(open(f))
             r['out'], r['err'] = (open(f[:-4] + k, 'rb').read() for k in ('out', 'err'))
-            results[int(os.path.basename(f)[:-5])] = r
+            results[int(os.path.basename(f)[:-5]) - mine['at']] = r
         if os.path.isfile(tmp + '/part-0/ctil') and not os.path.isfile(kept_ctil(tree)):
             place = kept_ctil(tree)
             os.makedirs(os.path.dirname(place), exist_ok=True)
             shutil.copy(tmp + '/part-0/ctil', place + '.%d' % os.getpid())
             os.chmod(place + '.%d' % os.getpid(), 0o755)
             os.replace(place + '.%d' % os.getpid(), place)
-    if len(results) < len(commands):
-        log = run(GH, 'run', 'view', m[1], '--repo', CI, '--log-failed', check=False).stdout.decode(errors='replace').strip().split('\n')[-12:]
-        raise Fail('%d of %d commands have no result, the run ended as %s: %s\n%s' % (len(commands) - len(results), len(commands), s[1], m[0], '\n'.join(log)))
-    say('%.0f s from the call to the answer' % (time.time() - began))
-    return [results[i] for i in range(len(commands))]
+    missing = [k for k in range(len(commands)) if k not in results]
+    if missing:
+        red = next((j[2] for j in ci_jobs(number, 0).values() if j[1] == 'failure'), 0)
+        raise Fail('%d of %d commands have no result, the run is %s: %s\n%s' % (len(missing), len(commands), ' '.join(filter(None, s[:2])), mine['url'], why_red(red) if red else ''))
+    return [results[k] for k in range(len(commands))]
+
+
+def ran(host, tree, commands, waited, seconds):
+    """one line of ran.tsv: when it ended, where, the tree, its commands, the seconds in line (-1: not known) and in all"""
+    with open(os.path.join(STATE, 'ran.tsv'), 'a') as f:
+        f.write('%s\t%s\t%s\t%d\t%.0f\t%.0f\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'), host, tree.name, len(commands), waited, seconds))
 
 
 def kept_ctil(tree):
@@ -296,7 +493,7 @@ def kept_ctil(tree):
 def fetch_ctil(tree):
     if not os.path.isfile(kept_ctil(tree)):
         say('no ctil of these sources is here yet: GitHub gives it')
-        on_gh(tree, [['tools/ci/check-machines.py', '--help']], ' for its ctil')
+        on_gh(tree, [['tools/ci/check-machines.py', '--help']], ' for its ctil', ctil=True)
     if not os.path.isfile(kept_ctil(tree)):
         raise Fail('GitHub gave no ctil for %s' % tree.key)
     return kept_ctil(tree)
@@ -305,7 +502,8 @@ def fetch_ctil(tree):
 # ---------------------------------------------------------------- the call
 
 def main(argv, others=None):
-    """OTHERS: more places than GitHub, for a caller of this file: its hosts, choose(tree, commands) and run(host, tree, commands, why, state)"""
+    """OTHERS: more places than GitHub, for a caller of this file: its hosts, choose(tree, commands, host asked for, a list?), run(host, tree, commands, why, state) and
+    room(tree, commands, waited): None or (host, why, state), a place that would start them now"""
     global CI
     words = argv[argv.index('--') + 1:] if '--' in argv else []
     ap = argparse.ArgumentParser(prog='far', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -318,6 +516,7 @@ def main(argv, others=None):
     ap.add_argument('--repo', default=CI)
     if others:
         ap.add_argument('--host', default='auto', choices=['auto', 'gh', *others.hosts])
+        ap.add_argument('--only', default=os.environ.get('FAR_ONLY'), choices=['gh', *others.hosts])
     a = ap.parse_args(argv[:argv.index('--')] if '--' in argv else argv)
     if bool(words) + bool(a.file) + bool(a.tests) != 1:
         raise Fail('one of these: -- COMMAND..., --list FILE, --tests REGEX')
@@ -328,7 +527,7 @@ def main(argv, others=None):
         signal.signal(s, lambda *_: sys.exit(143))
     tree = Tree(a.folder, a.at)
     if a.tests:
-        if a.parts > most_parts():
+        if a.parts > SHARE and gh_queue()[1]:
             say('--parts %d: %d, others wait' % (a.parts, SHARE))
             a.parts = SHARE
         commands = tree.given = [['golden', '-R', a.tests, '--machine', a.machine, '--part', '%d/%d' % (k, a.parts)] for k in range(a.parts)]
@@ -338,9 +537,19 @@ def main(argv, others=None):
     if not commands:
         raise Fail('%s has no command' % a.file)
     host, why, state = 'gh', '', None
+    if others and a.only not in (None, '', 'gh', *(() if a.tests else others.hosts)):
+        raise Fail('--only (or FAR_ONLY) %s: %s' % (a.only, '--tests is for GitHub alone' if a.only in others.hosts else 'one of gh, ' + ', '.join(others.hosts)))
     if others and not a.tests:
-        host, why, state = others.choose(tree, commands) if a.host == 'auto' else (a.host, '', None)
-    results = on_gh(tree, commands, why) if host == 'gh' else others.run(host, tree, commands, why, state)
+        host, why, state = (a.only, '', None) if a.only else others.choose(tree, commands, a.host, bool(a.file))
+    results = None
+    if host == 'gh':
+        results = on_gh(tree, commands, why, (lambda waited: others.room(tree, commands, waited)) if others and not a.only and a.host != 'gh' and not a.tests else None)
+        if isinstance(results, tuple):
+            host, why, state = results
+    if host != 'gh':
+        began = time.time()
+        results = others.run(host, tree, commands, why, state)
+        ran(host, tree, commands, min(r.get('waited', -1) for r in results), time.time() - began)
     for c, r in zip(commands, results):
         if len(commands) > 1:
             print('$ ' + shlex.join(c), flush=True)
