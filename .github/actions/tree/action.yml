@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The xspe tree in the workspace's root becomes a configured build tree in build/ (tree.sh), with the programs that its tests look for.
+name: tree
+description: a configured build tree of xspe for its tests
+inputs:
+  machine: { description: 'XSPE_MACHINE', default: ps3 }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        t=$SECONDS
+        # xspe is built with clang 23, which Ubuntu 26.04 does not have
+        sudo install -d /etc/apt/keyrings
+        curl -sSfL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends clang-23 lld-23 llvm-23 libclang-rt-23-dev ninja-build nasm ccache gcc-multilib \
+          libvulkan-dev mesa-vulkan-drivers vulkan-tools spirv-tools glslang-tools librsvg2-bin libmpfr-dev libgmp-dev libdrm-dev netpbm \
+          libx11-dev libxext-dev libxrandr-dev libxi-dev libxcursor-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev \
+          > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
+        echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+        echo "the programs: $((SECONDS - t)) s"
+    - id: key
+      shell: bash
+      run: echo "deps=tree-deps1-${{ inputs.machine }}-$(cat cpmfile.json cmake/ffmpeg.cmake cmake/deps_cache.cmake | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+    # actions/cache v6.1.0
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/tree/cpm
+          ~/tree/deps
+        key: ${{ steps.key.outputs.deps }}
+    - shell: bash
+      env: { MACHINE: "${{ inputs.machine }}" }
+      run: bash .ci/tree.sh "$MACHINE"
