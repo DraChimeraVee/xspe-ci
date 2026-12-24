@@ -57,7 +57,7 @@ jobs:
           du -sm ~/tree/*
           # what this build did not use stays out; ctil gives a run that is taken the time of now
           find ~/tree/runs -type f ! -newer "$RUNNER_TEMP/began" -delete
-          CCACHE_DIR=$HOME/tree/cc ccache --evict-older-than 3h > /dev/null
+          CCACHE_DIR=$HOME/tree/cc ccache --evict-older-than 10800s > /dev/null
           du -sm ~/tree/*
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
