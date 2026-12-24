@@ -14,7 +14,7 @@ It needs git, python3 and gh, logged in as somebody who may start workflows ther
 
 How. HEAD, and the edits as one more commit made with an index of its own: the tree, its index and its refs stay as they are. There the edits are taken apart
 again, so git shows HEAD and a changed tree, as here; origin/main is this clone's, and what --base names goes too. It all travels as a git bundle in the
-workflow's inputs (LIMIT letters). The repository is public, and so are its logs. Refused: an untracked file that is binary or large, and an added line with
+workflow's inputs (LIMIT letters), or as a loose blob of the repository. The repository is public, and so are its logs. Refused: an untracked file that is binary or large, and an added line with
 this machine's name or its home folder. All callers share one look a LOOK seconds, which costs GitHub's count of requests nothing while nothing changed (ETag).
 State: ~/.local/state/far (runs-*.json; times.json: the seconds that a command took; ctil/KEY: the ctils that came back, by their sources)."""
 import argparse, base64, contextlib, fcntl, glob, hashlib, json, lzma, math, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time
@@ -23,6 +23,7 @@ GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
 LIMIT, LOOK, PARTS, SHARE = 65000, 6, 10, 5  # SHARE: the machines that a run takes while others wait
+BLOB = 20000000
 WORK = 240  # seconds of commands that a machine gets before there is another one: it runs two at once, and an account has 20 machines for all its runs
 WHO = ['-c', 'user.name=far', '-c', 'user.email=far@localhost', '-c', 'commit.gpgsign=false']
 
@@ -229,9 +230,12 @@ def gh_payload(tree, commands):
                'list': base64.b64encode(lzma.compress(job.encode())).decode(), 'tag': '%s, %d command%s' % (
                    tree.name.replace('xspe-', ''), len(commands), 's' * (len(commands) > 1))}
     size = sum(map(len, payload.values()))
-    if size > LIMIT:
-        raise Fail('the local commits and edits are %d letters packed, over the %d that a workflow takes. What is in scarletnx/xspe needs no packing: '
-                   'push the branch there and call again (only the edits are packed then), or name the pushed commit with --at COMMIT (no edits)' % (size, LIMIT))
+    if size > LIMIT and len(bundle) < BLOB:  # a loose file in the repository's store, on no branch
+        blob = gh('api', 'repos/%s/git/blobs' % CI, '--input', '-', data=json.dumps({'content': bundle, 'encoding': 'base64'}).encode())
+        payload['bundle'] = 'blob:' + json.loads(blob)['sha']
+    if sum(map(len, payload.values())) > LIMIT:
+        raise Fail('%d letters packed, %d of them the local commits and edits; a workflow takes %d, and %d as a file. What is in scarletnx/xspe needs no '
+                   'packing: push the branch there and call again, or name the pushed commit with --at COMMIT (no edits)' % (size, len(bundle), LIMIT, BLOB))
     if n > 1:
         kept = json.loads(gh('api', 'repos/%s/actions/caches?key=ctil2-%s' % (CI, tree.ctil_key())))
         payload['ctil'] = 'kept' if kept['total_count'] else 'build'

@@ -21,7 +21,7 @@ on:
         description: 'what origin/main is for the tools, whole; empty: main as it is'
         default: ''
       bundle:
-        description: 'git bundle, base64: refs/far/edits (the edits as a commit on the local head), or refs/far/head'
+        description: 'git bundle, base64 (or blob:SHA, a blob of this repository): refs/far/edits (the edits as a commit on the local head), or refs/far/head'
         default: ''
       parts:
         description: 'the parts of the list, a json array: [0,1]'
