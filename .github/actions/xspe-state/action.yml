@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The xspe tree in the workspace's root (checked out whole, fetch-depth 0) becomes its author's: origin/main where it is for him, his local commits and
+# his edits from a bundle, and the ctil of just these sources in ctil-bin/. The edits are a commit while ctil's key is taken, and then edits again.
+name: xspe-state
+description: an xspe tree as its author has it, with its ctil
+inputs:
+  base: { description: "the commit that is origin/main; empty: as fetched", default: '' }
+  bundle: { description: 'git bundle, base64, or empty', default: '' }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        BUNDLE: ${{ inputs.bundle }}
+      run: |
+        case "$BASE" in *[!0-9a-f]*) echo "base is not a commit: $BASE"; exit 2;; esac
+        if [ -n "$BASE" ]; then git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch -q origin "$BASE"; git update-ref refs/remotes/origin/main "$BASE"; fi
+        if [ -n "$BUNDLE" ]; then
+          base64 -d <<< "$BUNDLE" > "$RUNNER_TEMP/far.bundle"
+          git fetch -q "$RUNNER_TEMP/far.bundle" '+refs/far/*:refs/far/*'
+          at=refs/far/edits; git rev-parse -q --verify "$at" > /dev/null || at=refs/far/head
+          git checkout -q --detach "$at"
+        fi
+        git log --oneline -3
+    - uses: ./.ci/.github/actions/ctil
+    - shell: bash
+      run: |
+        if git rev-parse -q --verify refs/far/edits > /dev/null; then git reset -q refs/far/edits^; fi
+        git status --short -- src tools tests cmake | head -40
