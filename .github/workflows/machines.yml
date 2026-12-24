@@ -3,7 +3,7 @@
 # xspe's own tools/ci/check-machines.py. Started by hand or by tools/land.sh; nothing is pushed, no secret is used, no game, firmware or
 # key is needed. Read: the run's conclusion, and the summary (which PR conflicts, which machine fails).
 # Five jobs side by side: the tree's list of cards and platforms (plain), its recompilers (rec), and every machine in every mode, as the machines
-# themselves name them (modes, in three parts: about three minutes each with nothing kept from an earlier run). They share nothing but ctil. The run
+# themselves name them (modes, in three parts, the largest machines dealt out first). They share nothing but ctil. The run
 # passes when all do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first; one that does not know
 # the modes yet leaves theirs empty, and says so.
 # The first also lets xspe's menu read the tree (menu-reads.sh); a line of it that says "not by the tree" is about the runner.
