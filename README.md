@@ -24,7 +24,7 @@ Everything in a run (the bundle, the commands, the output) is public.
 A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on GitHub's machines instead of ours.
 
 - `machines.yml`: main with the given pull requests merged in, through `tools/ci/check-machines.py`. By hand: `gh workflow run machines.yml -f prs="3851 3867" -f tag=x`.
-- `tests.yml`: golden tests of xspe at one public commit, dealt out to up to 10 machines (`run-list.py`). agent-tools' `shared-test.py` starts it and
+- `tests.yml`: golden tests of xspe at one public commit, dealt out to up to 5 machines at once (`run-list.py`). agent-tools' `shared-test.py` starts it and
   reads the one artifact `results`; by hand it is no use without its list. Tests that are ctil on the tree's own files need ctil alone; every other one goes
   to a part with a configured build tree (`.github/actions/tree`, `tree.sh`, Ubuntu 26.04 with clang 23 and Mesa's drawn GPU) and runs through xspe's own
   `tools/ci/run-tests.py` (`run-tree.py`). `tests-not-there` names the tests that cannot run on these machines, with the reason.
