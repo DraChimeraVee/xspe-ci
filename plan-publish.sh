@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # plan-publish.sh COMMIT DIR: the sets in DIR (plan-set.py's .tar.xz and .list) as assets of the release plans-COMMIT, then a line of each in index.tsv
-# of the release plan-sets, "commit<TAB>name<TAB>sha256<TAB>size", the last one last (xspe's cmake/planset.cmake reads it). GH_TOKEN, GH_REPO: gh's.
+# of the release plan-sets, "commit<TAB>name<TAB>sha256<TAB>size", the last one last (xspe's cmake/planset.cmake reads it).
+# Beside it reads.tsv, "name<TAB>file": what each set's last searches read of xspe (plan-reads.py). GH_TOKEN, GH_REPO: gh's.
 set -eo pipefail
 sha=$1 dir=$2
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "'$sha' is no commit"; exit 2; }
@@ -20,5 +21,9 @@ gh release view plan-sets > /dev/null 2>&1 || gh release create plan-sets --late
   --notes "index.tsv: commit, name, sha256 and size of each set's archive, the last one last."
 gh release download plan-sets -p index.tsv -O was.tsv --clobber 2> /dev/null || : > was.tsv
 awk -F '\t' 'NR == FNR {new[$1 FS $2] = 1; next} !(($1 FS $2) in new)' new.tsv was.tsv > index.tsv; cat new.tsv >> index.tsv
+for l in "${lists[@]}"; do n=$(basename "$l" .list); sed -n "s/^# read /$n\t/p" "$l"; done > new-reads.tsv
+gh release download plan-sets -p reads.tsv -O was-reads.tsv --clobber 2> /dev/null || : > was-reads.tsv
+awk -F '\t' 'NR == FNR {new[$2] = 1; next} !($1 in new)' new.tsv was-reads.tsv > reads.tsv; cat new-reads.tsv >> reads.tsv
+gh release upload plan-sets --clobber reads.tsv
 gh release upload plan-sets --clobber index.tsv
 echo "$(wc -l < new.tsv) sets published, $(wc -l < index.tsv) in the index" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

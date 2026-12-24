@@ -5,7 +5,9 @@
 # For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
 #
 # Every half hour it looks at xspe's main, and does nothing when no input of a plan changed since the last commit in the index. A search that an
-# earlier run did is found in that run's search cache under its own name (all that it read), so only what changed is searched.
+# earlier run did is found in that run's search cache under its own name, so only what changed is searched.
+# When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
+# begun, are left to the next run. The sets that are there are checked and published.
 # No secret, game, firmware or key is needed. A pull request that changes this does two small machines, one with plans, whose kit it
 # builds too, and one without, and publishes nothing.
 name: plans
@@ -33,7 +35,7 @@ on:
         type: boolean
         default: true
   pull_request:
-    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'kit-plans.sh']
+    paths: ['.github/workflows/plans.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'plan-reads.py', 'kit-plans.sh']
 
 permissions:
   contents: read
@@ -90,20 +92,36 @@ jobs:
         with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
+      - name: Are these still main's searches
+        id: main
+        if: github.event_name == 'schedule'
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          gh release download plan-sets -p reads.tsv -O reads.tsv && git fetch -q --depth 1 origin main || { say "main cannot be asked, so this is searched"; exit 0; }
+          r=0; python3 .ci/plan-reads.py reached reads.tsv "$MACHINE-${MODE:-*}-$CPU" HEAD FETCH_HEAD > reached || r=$?
+          case $r in
+            0) ;;
+            3) say "$(cat reached), so this is searched";;
+            10) echo "old=1" >> "$GITHUB_OUTPUT"; say "main is at $(git rev-parse --short=9 FETCH_HEAD), with other $(xargs < reached): left to the next run";;
+            *) cat reached; exit $r;;
+          esac
       # the searches of earlier runs, each under the name of all that it read (docs/isel.md, "The search cache"). actions/cache v6.1.0
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - if: steps.main.outputs.old != '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: kept
           key: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: kept1-${{ matrix.machine }}-${{ matrix.mode }}-${{ matrix.cpu }}-
       - name: The searches
+        if: steps.main.outputs.old != '1'
         run: |
           mkdir -p kept; had=$(find kept -type f | wc -l)
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
           echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # after a red run too: what was found is kept
-      - if: always()
+      - if: always() && steps.main.outputs.old != '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: kept
@@ -111,6 +129,7 @@ jobs:
       # whoever takes the set believes it where it has no plan. So a plan that the last published set had may not go unsaid: with the same
       # definitions of the instruction sets it is an error (a slow machine's time limit), with others it is in the list
       - name: No plan lost
+        if: steps.main.outputs.old != '1'
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
           : > lost; gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null || { echo "nothing published yet"; exit 0; }
@@ -121,10 +140,11 @@ jobs:
           git fetch -q --depth 1 origin "$last"; ! git diff --quiet "$last" HEAD -- src/isa
       - name: The set
         id: set
+        if: steps.main.outputs.old != '1'
         run: |
           [ -n "$(ls plan-set)" ] || { echo "$SET: this kit has no plans to search" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
-          mapfile -t gone < <(sed 's/^/lost=/' lost)
-          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" "${gone[@]}" seconds="$(tail -1 plan-seconds)" \
+          mapfile -t gone < <(sed 's/^/lost=/' lost); mapfile -t reads < <(sed 's/^/read=/' plan-reads)
+          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" "${gone[@]}" "${reads[@]}" seconds="$(tail -1 plan-seconds)" \
             workers="$(nproc)" "searched-on=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
