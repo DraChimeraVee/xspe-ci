@@ -4,6 +4,7 @@
 # key is needed. Read: the run's conclusion, and the summary (which PR conflicts, which machine fails).
 # Two jobs side by side: the machines (plain), and the machines with their recompiler (rec). They share nothing but ctil. The run passes when
 # both do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first.
+# The first also lets xspe's menu read the tree (menu-reads.sh); a line of it that says "not by the tree" is about the runner.
 name: machines
 run-name: "machines: ${{ inputs.prs || 'main' }} (${{ inputs.tag }})"
 
@@ -101,6 +102,13 @@ jobs:
           python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" \
             --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
           { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs; exit "$r"
+
+      # xspe's menu reads the cmake files with a reader of its own, which check-machines does not ask; said after its cases, whatever they gave
+      - name: The menu reads the tree
+        if: ${{ !cancelled() && matrix.half == 'plain' && steps.half.outcome == 'success' }}
+        run: |
+          .ci/menu-reads.sh "$RUNNER_TEMP/menu" 2>&1 | tee menu.txt; r=${PIPESTATUS[0]}
+          { echo '```'; grep -E '^(FAIL|menu:)' menu.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit "$r"
 
       # after a red run too: the cases that passed are kept
       - if: always() && steps.half.outputs.run
