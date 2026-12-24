@@ -21,7 +21,7 @@ runs:
           > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -20 "$RUNNER_TEMP/apt.log"; exit 1; }
         echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
         # a screen's picture in memory given to the server as a dma-buf (window_dispmem)
-        if sudo modprobe udmabuf; then sudo chmod a+rw /dev/udmabuf; else echo "this kernel has no udmabuf"; fi
+        sudo chmod a+rw /dev/udmabuf
         echo "the programs: $((SECONDS - t)) s"
     - id: key
       shell: bash
