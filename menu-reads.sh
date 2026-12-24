@@ -1,14 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# menu-reads.sh OUT [MACHINE]: run in a tree of scarletnx/xspe. Can the menu still read the tree's CMake files? xspe's menu configures a kit with
+# menu-reads.sh OUT [MACHINE...]: run in a tree of scarletnx/xspe. Can the menu still read the tree's CMake files? xspe's menu configures a kit with
 # its own reader (tools/gui, no CMake), which knows only the commands that somebody taught it: a new one in a cmake file leaves every package
-# without a kit, and no CMake says so. This builds the reader and lets it configure MACHINE (subleq, the smallest), 15 seconds. It fetches nothing.
+# without a kit, and no CMake says so. This builds the reader and lets it configure each MACHINE (subleq, the smallest, then nx and ps3, which come
+# to the most of the files), 25 seconds. It fetches nothing.
 # 0: it reads them. 1: the tree's fault, "FAIL menu: ...". 2: this machine's, "FAIL menu, not by the tree: ...", and nothing is known of the tree.
 set -u
 export LC_ALL=C  # the compiler's words are read below
-out=${1:?the output folder} machine=${2:-subleq}
+out=${1:?the output folder}; shift; [ $# != 0 ] || set -- subleq nx ps3
 mkdir -p "$out" || exit 2
-runner() { echo "FAIL menu, not by the tree: $*. The menu's reader was not tried; start the run again or mend the runner"; exit 2; }
+runner() { echo "FAIL menu, not by the tree: $*. So the menu's reader was not tried to its end; start the run again or mend the runner"; exit 2; }
 
 # what this machine must have: make, and a C compiler that makes a program
 command -v make > /dev/null || runner "there is no make here"
@@ -36,11 +37,13 @@ fi
 if ! command -v ccache > /dev/null; then
     mkdir -p "$out/bin" && printf '#!/bin/sh\nexec "$@"\n' > "$out/bin/ccache" && chmod +x "$out/bin/ccache" && PATH=$PATH:$out/bin
 fi
-XDG_DATA_HOME=$out/xdg timeout 300 tools/gui/xmbtools --build "$machine" --configure-only --src "$PWD" --out "$out/kit" > "$out/kit.log" 2>&1; r=$?
-if [ $r != 0 ]; then
-    say "$out/kit.log"
-    m=$(missing "$out/kit.log") && runner "$m"
-    e=$(grep -m1 '^error' "$out/kit.log" | cut -c1-300)
-    echo "FAIL menu: its reader does not configure $machine (status $r): ${e:-no error line, see the log}"; exit 1
-fi
-echo "menu: its reader configures $machine"
+bad=0
+for machine; do
+    XDG_DATA_HOME=$out/xdg timeout 300 tools/gui/xmbtools --build "$machine" --configure-only --src "$PWD" --out "$out/$machine" > "$out/$machine.log" 2>&1; r=$?
+    if [ $r = 0 ]; then echo "menu: its reader configures $machine"; continue; fi
+    say "$out/$machine.log"
+    m=$(missing "$out/$machine.log") && runner "$m"
+    e=$(grep -m1 '^error' "$out/$machine.log" | cut -c1-300)
+    echo "FAIL menu: its reader does not configure $machine (status $r): ${e:-no error line, see the log}"; bad=1
+done
+exit $bad
