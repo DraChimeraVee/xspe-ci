@@ -31,6 +31,11 @@ if [ $r != 0 ]; then
     m=$(missing "$out/make.log") && runner "$m"
     echo "FAIL menu: tools/gui does not build (make: status $r)"; exit 1
 fi
+# the reader comes only to the branches that this machine takes, and cmake/ccache.cmake's want ccache, which a user's machine has more often than a
+# runner: one that only runs its command stands in for it. (a27bbb230's cmake_path(IS_PREFIX) is there: without it that tree is green here)
+if ! command -v ccache > /dev/null; then
+    mkdir -p "$out/bin" && printf '#!/bin/sh\nexec "$@"\n' > "$out/bin/ccache" && chmod +x "$out/bin/ccache" && PATH=$PATH:$out/bin
+fi
 XDG_DATA_HOME=$out/xdg timeout 300 tools/gui/xmbtools --build "$machine" --configure-only --src "$PWD" --out "$out/kit" > "$out/kit.log" 2>&1; r=$?
 if [ $r != 0 ]; then
     say "$out/kit.log"
