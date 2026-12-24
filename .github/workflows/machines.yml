@@ -97,11 +97,13 @@ jobs:
         run: |
           # the longest first; every file through the reader (check-reads.py) is the first half's
           [ "$ARGS" != rec ] || ARGS=$(python3 .ci/rec-cases.py tools/ci/check-machines.py)
-          mkdir -p runs; nproc; free -m | sed -n 2p
+          mkdir -p runs; nproc; free -m | sed -n 2p; names() { find runs -type f -printf '%P\n' | sort | sha256sum; }; had=$(names)
           # shellcheck disable=SC2086
           python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" \
             --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
-          { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs; exit "$r"
+          { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs
+          [ "$(names)" = "$had" ] || echo "NEW_RUNS=1" >> "$GITHUB_ENV"
+          exit "$r"
 
       # xspe's menu reads the cmake files with a reader of its own, which check-machines does not ask; said after its cases, whatever they gave
       - name: The menu reads the tree
@@ -110,9 +112,29 @@ jobs:
           .ci/menu-reads.sh "$RUNNER_TEMP/menu" 2>&1 | tee menu.txt; r=${PIPESTATUS[0]}
           { echo '```'; grep -E '^(FAIL|menu:)' menu.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit "$r"
 
-      # after a red run too: the cases that passed are kept
-      - if: always() && steps.half.outputs.run
+      # after a red run too: the cases that passed are kept. A run that computed nothing new saves nothing
+      - if: always() && env.NEW_RUNS
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: runs
           key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Each save is a whole copy of its half's cache (about 30 MB), and GitHub gives this repository 10 GB for all: past that it throws out what
+  # was read longest ago, the plan searches too. So the newest three of each half stay. In a job of its own: no line of xspe runs with this token
+  prune:
+    needs: machines
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for half in plain rec; do
+            gh cache list --key "runs1-$half-" --ref "$GITHUB_REF" --sort created_at --order desc --limit 100 --json id --jq '.[3:][].id' > old
+            n=0; while read -r id; do gh cache delete "$id" || continue; n=$((n + 1)); done < old  # another run's prune may have been first
+            echo "$half: $n old caches of its runs deleted"
+          done
