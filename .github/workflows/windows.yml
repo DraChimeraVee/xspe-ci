@@ -61,7 +61,7 @@ jobs:
           git checkout -q FETCH_HEAD -- src/isa/nvsass/sm53-tex.lisp; git status --short | tee -a "$GITHUB_STEP_SUMMARY"
       - name: One name for the state (for this try only)
         if: inputs.like == 'present_mxdx12_trace'
-        run: python3 .ci/try-alias.py && git diff | tee -a "$GITHUB_STEP_SUMMARY"
+        run: "! grep -q 'defvar .mx-dx12-gfx.' src/sys/nx/gpupresent.lisp || python3 .ci/try-alias.py"
       # the smallest machine's tree: the library's tests are registered in every one
       - name: The tree and its ctil
         env:
