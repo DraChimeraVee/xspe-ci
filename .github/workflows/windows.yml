@@ -54,6 +54,11 @@ jobs:
       - name: The debug layer's message 971 ignored (for this try only)
         if: contains(inputs.tag, 'quiet')
         run: python3 .ci/try-quiet.py && git diff | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The texture instruction's repair on an older commit (for this try only)
+        if: contains(inputs.tag, 'oldtex')
+        run: |
+          git fetch -q --depth 1 https://github.com/scarletnx/xspe.git e40c5a828acf74536464ecf3a6ca696cea684e6c
+          git checkout -q FETCH_HEAD -- src/isa/nvsass/sm53-tex.lisp; git status --short | tee -a "$GITHUB_STEP_SUMMARY"
       - name: One name for the state (for this try only)
         if: inputs.like == 'present_mxdx12_trace'
         run: python3 .ci/try-alias.py && git diff | tee -a "$GITHUB_STEP_SUMMARY"
