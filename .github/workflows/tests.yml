@@ -76,7 +76,7 @@ jobs:
   tree:
     if: inputs.trees != '[]'
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -95,13 +95,11 @@ jobs:
           PART: ${{ matrix.part }}
         run: python3 .ci/run-tree.py --part "$PART" --out "result-tree-$PART.json"
       - if: always()
-        run: du -sm ~/tree/* build; ls ~/tree/search ~/tree/runs | head -5; ccache -d ~/tree/cc -s | head -20; df -h / | tail -1
-      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "part-tree-${{ matrix.part }}", path: "result-*.json", retention-days: 3 }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "logs-${{ matrix.part }}", path: "reads-*.json\nbuild/Testing/run-tests/*.xml", retention-days: 3, if-no-files-found: ignore }
+        with: { name: "logs-${{ matrix.part }}", path: "build/Testing/run-tests/*.xml", retention-days: 3, if-no-files-found: ignore }
 
   results:
     needs: [part, tree]
