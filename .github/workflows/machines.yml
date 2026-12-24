@@ -15,7 +15,7 @@ on:
         description: 'pull requests to merge into main, in order: "3851 3867"; empty: main alone'
         default: ''
       base:
-        description: 'the commit of main to start from; empty: main as it is'
+        description: 'the commit to start from, of main or any other of xspe, all 40 letters if it is not on a branch; empty: main as it is'
         default: ''
       cases:
         description: 'machines for check-machines.py; empty: all'
@@ -51,6 +51,8 @@ jobs:
         run: |
           case "$PRS$BASE" in *[!0-9a-f\ ]*) echo "prs or base holds something else than numbers" >> "$GITHUB_STEP_SUMMARY"; exit 2;; esac
           git config user.name xspe-ci && git config user.email xspe-ci@localhost
+          # a commit that no branch holds (land.sh's own sum of the rebased pull requests, refs/land/...) is fetched by its name
+          [ -z "$BASE" ] || git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q origin "$BASE"
           [ -z "$BASE" ] || git checkout -q --detach "$BASE"
           echo "main $(git rev-parse --short=9 HEAD)" >> "$GITHUB_STEP_SUMMARY"
           for p in $PRS; do
