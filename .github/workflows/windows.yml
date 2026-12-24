@@ -51,6 +51,9 @@ jobs:
         with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
+      - name: The debug layer's message 971 ignored (for this try only)
+        if: contains(inputs.tag, 'quiet')
+        run: python3 .ci/try-quiet.py && git diff | tee -a "$GITHUB_STEP_SUMMARY"
       - name: One name for the state (for this try only)
         if: inputs.like == 'present_mxdx12_trace'
         run: python3 .ci/try-alias.py && git diff | tee -a "$GITHUB_STEP_SUMMARY"
