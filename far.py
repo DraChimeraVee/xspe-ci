@@ -23,6 +23,7 @@ GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
 LIMIT, LOOK, PARTS = 65000, 6, 10
+WORK = 240  # seconds of commands that a machine gets before there is another one: it runs two at once, and an account has 20 machines for all its runs
 WHO = ['-c', 'user.name=far', '-c', 'user.email=far@localhost', '-c', 'commit.gpgsign=false']
 
 
@@ -213,7 +214,7 @@ def gh_payload(tree, commands):
             run('git', '-C', tmp, 'bundle', 'create', '-q', tmp + '/b', *refs, *['^' + e for e in edge])
             bundle = base64.b64encode(open(tmp + '/b', 'rb').read()).decode()
     cost = [seconds_of(c) or 60 for c in commands]
-    n = min(PARTS, len(commands) if commands[0][0] == 'golden' else math.ceil(len(commands) / 2))
+    n = min(PARTS, len(commands) if commands[0][0] == 'golden' else math.ceil(sum(cost) / WORK))
     parts, load = [[] for _ in range(n)], [0] * n
     for i in sorted(range(len(commands)), key=lambda i: -cost[i]):
         k = load.index(min(load))
