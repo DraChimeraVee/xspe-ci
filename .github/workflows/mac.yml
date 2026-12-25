@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A kit of scarletnx/xspe built on a Mac (Apple Silicon), at one public commit, and the tests that only a Mac can run: does it configure, does
+# ctil lower it, does Apple's compiler take it, does the kit start, and what do the tests of TESTS say? For the changes to Metal and to the
+# macOS window, whose authors have a Mac and whose readers have none. The machine has a GPU of Apple's virtual machines: what it draws says
+# that the calls are right, not what a real card draws. No plan is searched (XSPE_ISEL_SUPEROPT=OFF), so nothing here says how fast a kit is.
+# Read: the run's conclusion and its summary; the artifact "logs" has all of them. Started by hand; nothing is pushed, no secret is used, no
+# game, firmware or key is needed. A pull request that changes this file builds the nx kit of main, one of the few machines that Metal is described for.
+#   gh workflow run mac.yml -f sha=<the commit, whole> -f machine=nx -f gpu=mtl -f tests='^(present_mtl_|air_)' -f tag=x
+name: mac
+run-name: "mac: ${{ inputs.machine || 'nx' }} ${{ inputs.gpu || 'mtl' }} at ${{ inputs.sha || 'main' }} (${{ inputs.tag || github.event_name }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'the commit of scarletnx/xspe, whole; empty: main as it is'
+        default: ''
+      machine:
+        description: 'the machine of the kit (XSPE_MACHINE)'
+        default: 'nx'
+      gpu:
+        description: 'the host that draws (XSPE_GPU)'
+        default: 'mtl'
+      tests:
+        description: 'the tests, a regular expression for ctest; empty: none'
+        default: '^(present_mtl_|air_)'
+      kit:
+        description: 'build the kit too'
+        type: boolean
+        default: true
+      runner:
+        description: "GitHub's label of the Mac"
+        type: choice
+        options: [macos-15, macos-26, macos-14]
+        default: macos-15
+      tag:
+        description: 'a word that the caller finds this run by'
+        default: 'by hand'
+  pull_request:
+    paths: ['.github/workflows/mac.yml']
+
+permissions:
+  contents: read
+
+concurrency: # Apple's machines are few: one run of a commit and machine at a time
+  group: mac-${{ inputs.sha || github.ref }}-${{ inputs.machine }}-${{ inputs.gpu }}
+
+jobs:
+  mac:
+    runs-on: ${{ inputs.runner || 'macos-15' }} # macos-26 was given to nobody twice on 2026-12-24, each time after 15 minutes
+    timeout-minutes: 180
+    env:
+      SHA: ${{ inputs.sha }}
+      MACHINE: ${{ inputs.machine || 'nx' }}
+      GPU: ${{ inputs.gpu || 'mtl' }}
+      TESTS: ${{ github.event_name == 'pull_request' && '^(present_mtl_|air_)' || inputs.tests }}
+    steps:
+      - name: The inputs
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 2; }
+          [[ -z $SHA || $SHA =~ ^[0-9a-f]{40}$ ]] || say "sha is not a whole commit"
+          [[ $MACHINE =~ ^[a-z0-9]+$ && $GPU =~ ^[a-z0-9_-]+$ ]] || say "machine or gpu is no name"
+          [[ -z $TESTS || $TESTS =~ ^[][A-Za-z0-9_.*+?|()^$-]+$ ]] || say "tests has letters that no test's name needs"
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+      - name: The machine
+        run: |
+          { echo "xspe $(git rev-parse HEAD)"; sw_vers -productVersion; cc --version | head -1; sysctl -n machdep.cpu.brand_string hw.ncpu
+            system_profiler SPDisplaysDataType | grep -E 'Chipset|Metal'; } | tee machine.txt
+          { echo '```'; cat machine.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          brew list ninja > /dev/null 2>&1 || brew install -q ninja; brew list sdl3 > /dev/null 2>&1 || brew install -q sdl3
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_ENABLE_TESTING=ON \
+            -DXSPE_ACCEPT=OFF -DXSPE_ISEL_SUPEROPT=OFF -DXSPE_PLAN_SET=OFF -DXSPE_CTIL_GPU_BACKENDS=none -DXSPE_CTIL_WORKERS="$(sysctl -n hw.ncpu)" \
+            > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
+          grep -iE 'warning|metal|gpu' configure.log | head -20 || true
+      - name: ctil
+        run: cmake --build build --target ctil > ctil.log 2>&1 || { grep -E 'error|FAILED' ctil.log | head -40; tail -20 ctil.log; exit 1; }
+      - name: The kit
+        if: ${{ github.event_name == 'pull_request' || inputs.kit }}
+        run: |
+          t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { grep -E 'error|FAILED|ctil:' kit.log | head -40; tail -20 kit.log; exit 1; }
+          k=$(find build -maxdepth 1 -type f -name 'kit.*' -perm +111 | head -1)
+          { echo "kit: $(basename "$k"), $(du -h "$k" | cut -f1), $((SECONDS - t)) s, $(grep -c 'warning:' kit.log || true) warnings"
+            grep 'warning:' kit.log | sort | uniq -c | sort -rn | head -10; "$k" --help 2>&1 | head -3; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The tests
+        if: ${{ !cancelled() && env.TESTS != '' }}
+        run: |
+          [ -x build/tools/ctil/ctil ] || { echo "no ctil: no test ran" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          python3 tools/ci/run-tests.py --local-cache --build build -R "$TESTS" --timeout 1200 > tests.log 2>&1; r=$?
+          { echo '```'; grep -aE 'Test +#|tests passed|tests failed|refused|No tests' tests.log | tail -60; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $r
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with: { name: logs, path: "*.log\nmachine.txt\nbuild/Testing/Temporary/LastTest.log", retention-days: 7 }

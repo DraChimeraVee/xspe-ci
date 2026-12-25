@@ -39,6 +39,8 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
   through ctil's run cache, so a run does only the cases that load something that changed.
 - `windows.yml`: one lowered library test on a Windows machine (`lib-list.py` finds its files), and `win32.c` compiled for Windows 98 SE.
   By hand: `gh workflow run windows.yml -f sha=<commit> -f tag=x`.
+- `mac.yml`: a kit built on a Mac (Apple Silicon) at one commit, and the tests of Metal and AIR that only a Mac can run. Its GPU is the one
+  of Apple's virtual machines. By hand: `gh workflow run mac.yml -f sha=<commit> -f machine=nx -f gpu=mtl -f tag=x`.
 - `dx12.yml`: one Direct3D 12 test program on a Windows machine, on WARP (no card), its summary naming the adapter that it took. By hand:
   `gh workflow run dx12.yml -f sha=<commit>` for `present_dx12_gpu`; another test by `-f test= -f like= -f last=` (the workflow's head says how).
 - `plans.yml`: the plan searches of the kits in `plan-machines.txt` at one public commit, for x86-64-v3 and v4, znver4 and znver5, as the assets of a
