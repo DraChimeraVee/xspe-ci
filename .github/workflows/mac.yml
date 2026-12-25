@@ -28,6 +28,11 @@ on:
         description: 'build the kit too'
         type: boolean
         default: true
+      runner:
+        description: "GitHub's label of the Mac"
+        type: choice
+        options: [macos-15, macos-26, macos-14]
+        default: macos-15
       tag:
         description: 'a word that the caller finds this run by'
         default: 'by hand'
@@ -42,7 +47,7 @@ concurrency: # Apple's machines are few: one run of a commit and machine at a ti
 
 jobs:
   mac:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }} # macos-26 was given to nobody twice on 2026-12-24, each time after 15 minutes
     timeout-minutes: 180
     env:
       SHA: ${{ inputs.sha }}
