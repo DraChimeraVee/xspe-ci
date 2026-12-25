@@ -47,7 +47,7 @@ jobs:
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", fetch-depth: 0, persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/xspe-state
@@ -65,7 +65,7 @@ jobs:
         part: ${{ fromJSON(inputs.parts || '[0]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/xspe-state
