@@ -27,7 +27,7 @@ import argparse, base64, concurrent.futures, contextlib, fcntl, glob, hashlib, j
 GH = os.environ.get('FAR_GH', 'gh')
 CI, WORKFLOW, REF = os.environ.get('FAR_REPO', 'DraChimeraVee/xspe-ci'), 'sweep.yml', os.environ.get('FAR_REF', 'main')
 STATE = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'far')
-LIMIT, LOOK, PARTS, SHARE = 65000, 6, 10, 5  # SHARE: the machines that a run takes while others wait
+LIMIT, LOOK, PARTS, SHARE = 65000, 20, 10, 5  # SHARE: the machines that a run takes while others wait
 PATIENCE = 60  # the seconds that the first in line waits for as many machines as it wants; then it takes what is free
 QUEUE, MACHINES = 6, 14  # a run is sent while no more than QUEUE runs are queued there and the sweeps have fewer than MACHINES of the account's 20
 AHEAD = 300  # seconds: one or two commands go before a list that has waited here for less
@@ -193,9 +193,9 @@ def ci_runs(age=None):
     return ask('actions/runs?per_page=100', lambda b: {str(x['id']): [x['status'], x['conclusion'] or '', x['path']] for x in b['workflow_runs']}, LOOK if age is None else age)
 
 
-def ci_jobs(number, age=20):
+def ci_jobs(number, age=None):
     """{job: [status, conclusion, number]} of a run; the job of part K is 'part (K)'"""
-    return ask('actions/runs/%s/jobs?per_page=100' % number, lambda b: {x['name']: [x['status'], x['conclusion'] or '', x['id']] for x in b['jobs']}, age)
+    return ask('actions/runs/%s/jobs?per_page=100' % number, lambda b: {x['name']: [x['status'], x['conclusion'] or '', x['id']] for x in b['jobs']}, 2.25 * LOOK if age is None else age)
 
 
 def gh_queue(age=20):
@@ -306,8 +306,8 @@ def room(sent):
 
     def busy(k):
         parts = sent.get(k, [0, 1])[1]
-        if k in sent and parts == 1:
-            return 1
+        if k in sent and (parts == 1 or time.time() - sent[k][0] < 4.5 * LOOK):
+            return parts
         jobs = ci_jobs(k)  # the parts are listed when the ctil before them is built
         return sum(j[0] != 'completed' for j in jobs.values()) if any(j.startswith('part') for j in jobs) else parts
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -442,9 +442,10 @@ def why_red(job):
 
 def answers(tree, commands, mine, need):
     """waits until the parts NEED of the run are done, and gives COMMANDS' results"""
-    number, asked = mine['run'], time.time()
-    time.sleep(min(15, 2 * LOOK))
+    number, asked, poll_idx = mine['run'], time.time(), 0
+    time.sleep(min(30, 1.5 * LOOK))
     while True:
+        poll_idx += 1
         s = ci_runs().get(number)
         if s is None and time.time() - asked > 45:  # not among the newest: asked for alone
             asked = time.time()
@@ -453,14 +454,15 @@ def answers(tree, commands, mine, need):
         if done and s[1] == 'success':
             break
         if s and s[0] and (done or len(mine['parts']) > 1 or mine['built']):  # a run says 'queued' while some of its jobs are done
-            jobs = ci_jobs(number, 0 if done else 20)
+            jobs = ci_jobs(number, 0 if done else None)
             ours = {k: jobs.get(k, ['', '', 0]) for k in ['ctil'] + ['part (%d)' % k for k in need]}
             red = next((k for k, j in ours.items() if j[1] == 'failure'), '')
             if red:  # a command that fails does not make its job red: this one could not do its work, and the rest of the run may still be in the queue
                 raise Fail('%s could not do its work: %s\n%s' % (red, mine['url'], why_red(ours[red][2])))
             if done or all(j[0] == 'completed' for k, j in ours.items() if k != 'ctil'):
                 break
-        time.sleep(LOOK)
+        step = LOOK if poll_idx <= 3 else (1.5 * LOOK if poll_idx <= 7 else 2.25 * LOOK)
+        time.sleep(step)
     results = {}
     with tempfile.TemporaryDirectory(prefix='far-') as tmp:
         for k in need:

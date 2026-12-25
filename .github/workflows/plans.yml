@@ -5,7 +5,7 @@
 # For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
 #
 # Every half hour, and when a landing asks for it (-f main=true), it looks at xspe's main and searches the kits that main has reached since their last
-# published search: those of whose files one changed (reads.tsv, plan-reads.py). At most ten at once: the machines are everybody's. A search that an
+# published search: those of whose files one changed (reads.tsv, plan-reads.py). At most eight at once by default (-f parallel=N to override): the machines are everybody's. A search that an
 # earlier run did is found in that run's search cache under its own name, so only what changed is searched.
 # When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
 # begun, are left to the next run. The sets that are there are checked and published.
@@ -29,8 +29,8 @@ on:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
       parallel:
-        description: 'searches at once, at most; 0: as many as there are machines'
-        default: '0'
+        description: 'jobs at once, at most; empty or 0 uses the default of 8'
+        default: '8'
       main:
         description: 'as the timetable: main as it is, and the kits that it reached'
         type: boolean
@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.parallel || '0') || (github.event_name == 'schedule' || inputs.main) && 10 || 256 }}
+      max-parallel: ${{ fromJSON(inputs.parallel || '8') || 8 }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
@@ -168,6 +168,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '8') || 8 }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     env: { MACHINE: "${{ matrix.machine }}", MODE: "${{ matrix.mode }}", CPU: "${{ matrix.cpu }}" }
     steps:
