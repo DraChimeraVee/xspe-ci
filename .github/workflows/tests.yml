@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/ctil
+        with: { save-build-cache: 'false' }
       - name: The tests
         env:
           LIST: ${{ inputs.list }}
