@@ -30,11 +30,50 @@ permissions:
   contents: read
 
 jobs:
+  # Build/restore ctil once before fanning out so a ctil cache miss does not rebuild ctil 5x in parallel
+  # (name starts with "machines" so land.sh's GraphQL checkRun filter tracks queue/failure state cleanly)
+  ctil:
+    name: machines (ctil)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarletnx/xspe
+          ref: main
+          fetch-depth: 0
+          filter: "blob:none"
+          persist-credentials: false
+
+      - name: The sum
+        env:
+          PRS: ${{ inputs.prs }}
+          BASE: ${{ inputs.base }}
+        run: |
+          case "$PRS$BASE" in *[!0-9a-f\ ]*) echo "prs or base holds something else than numbers" >> "$GITHUB_STEP_SUMMARY"; exit 2;; esac
+          git config user.name xspe-ci && git config user.email xspe-ci@localhost
+          [ -z "$BASE" ] || git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q origin "$BASE"
+          [ -z "$BASE" ] || git checkout -q --detach "$BASE"
+          echo "main $(git rev-parse --short=9 HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          for p in $PRS; do
+            git fetch -q origin "pull/$p/head"; h=$(git rev-parse --short=9 FETCH_HEAD)
+            if git merge -q --no-edit -m "sum: $p" FETCH_HEAD; then echo "#$p at $h" >> "$GITHUB_STEP_SUMMARY"
+            else echo "**#$p at $h conflicts:** $(git diff --name-only --diff-filter=U | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"; exit 3; fi
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: .ci
+          persist-credentials: false
+      - uses: ./.ci/.github/actions/ctil
+
   machines:
+    needs: ctil
     strategy:
       fail-fast: false  # each job says all that fails in it
       matrix:
-        half: [plain, rec, modes-1of3, modes-2of3, modes-3of3]
+        half: ${{ fromJSON(inputs.cases != '' && '["plain"]' || '["plain","rec","modes-1of3","modes-2of3","modes-3of3"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -91,6 +130,8 @@ jobs:
           persist-credentials: false
       - if: steps.half.outputs.run
         uses: ./.ci/.github/actions/ctil
+        with:
+          save-build-cache: 'false'
 
       # ctil's own run cache (docs/ctil.md, --cache): a case is taken from it only when ctil, its options, the bytes of each file it was given
       # and of all that its Lisp opened are the same; a run that failed is never kept. So a landing runs the cases that load what it changed
