@@ -110,9 +110,29 @@ class Tree:
 
     def ctil_key(self):
         """xspe-ci's ctil-key.sh for this tree: what its ctil is made from"""
-        named = sorted(set(self.git('grep', '-hoE', r'src/[A-Za-z0-9_/.-]+\.(lisp|c|h)', self.top, '--', 'tools/ctil/CMakeLists.txt',
-                                    'tools/ctil/host.cmake', 'cmake/*.cmake', 'cmake/*.lisp').split()))
-        out = run('git', '-C', self.root, 'ls-tree', '-r', self.top, '--', 'tools/btil', 'tools/ctil', 'cmake', 'CMakeLists.txt', 'cpmfile.json', *named)
+        strip_c = lambda s: '\n'.join(l.split('#', 1)[0] for l in s.splitlines())
+        cm = sorted(set(re.findall(r'cmake/[A-Za-z0-9_/.-]+\.(?:cmake|lisp|c)', strip_c(self.git(
+            'grep', '-hE', r'cmake/[A-Za-z0-9_/.-]+\.(cmake|lisp|c)', self.top, '--',
+            'tools/ctil/CMakeLists.txt', 'tools/ctil/host.cmake', check=False)))))
+        grv = [f for f in cm if f.endswith('.lisp')]
+        named = sorted(set(re.findall(r'src/[A-Za-z0-9_/.-]+\.(?:lisp|c|h)', self.git(
+            'grep', '-hoE', r'src/[A-Za-z0-9_/.-]+\.(lisp|c|h)', self.top, '--',
+            'tools/ctil/CMakeLists.txt', 'tools/ctil/host.cmake', *grv, check=False))))
+        res = set('tools/ctil/' + x for x in re.findall(r'resolute/[A-Za-z0-9_/.-]+\.(?:h|c|inc)', strip_c(self.git(
+            'grep', '-hE', r'resolute/[A-Za-z0-9_/.-]+\.(h|c|inc)', self.top, '--',
+            'tools/ctil/CMakeLists.txt', check=False))))
+        for h in set(re.findall(r'#include\s+"([A-Za-z0-9_.-]+)"', self.git(
+                'grep', '-hoE', r'#include[[:space:]]+"[A-Za-z0-9_.-]+"', self.top, '--',
+                'tools/btil/src', 'tools/ctil/resolute/common/ctilrt.h', check=False))):
+            res.add('tools/ctil/resolute/common/' + h)
+            res.add('tools/ctil/resolute/vulkan/' + h)
+        out = run('git', '-C', self.root, 'ls-tree', '-r', self.top, '--',
+                  'tools/btil',
+                  'tools/ctil/CMakeLists.txt', 'tools/ctil/host.cmake', 'tools/ctil/host', 'tools/ctil/lisp', 'tools/ctil/src',
+                  'CMakeLists.txt',
+                  'cmake/buildmodel.cmake', 'cmake/compilercheck.cmake', 'cmake/costauto.cmake', 'cmake/ctilcache.cmake',
+                  'cmake/hostcpu.c', 'cmake/hostcpu.cmake', 'cmake/hostisa.cmake', 'cmake/xccid.cmake',
+                  *cm, *sorted(res), *named)
         return hashlib.sha256(out.stdout).hexdigest()[:32]
 
     def command(self, words):
