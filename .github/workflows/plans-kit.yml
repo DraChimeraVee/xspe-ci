@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One kit of plans.yml, which calls this for each: the plan searches of a machine in a mode for a processor, then the check of the set that they
+# made, on a second machine with an empty cache. A workflow of its own because a job of a matrix cannot wait for one job of another matrix, only
+# for all of it. The artifacts are the calling run's: try-<set> from the search, checked-<set> from the check.
+name: plans of a kit
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: 'the commit of scarletnx/xspe, whole'
+        type: string
+        required: true
+      machine:
+        type: string
+        required: true
+      mode:
+        description: "empty: the machine's own"
+        type: string
+        default: ''
+      cpu:
+        description: 'XSPE_CPU_MODEL'
+        type: string
+        required: true
+      main:
+        description: "a run for main: a kit whose files main has changed since is left to the next run"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - name: Are these still main's searches
+        id: main
+        if: inputs.main
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          gh release download plan-sets -p reads.tsv -O reads.tsv && git fetch -q --depth 1 origin main || { say "main cannot be asked, so this is searched"; exit 0; }
+          r=0; python3 .ci/plan-reads.py reached reads.tsv "$MACHINE-${MODE:-*}-$CPU" HEAD FETCH_HEAD > reached || r=$?
+          case $r in
+            0) ;;
+            3) say "$(cat reached), so this is searched";;
+            10) echo "old=1" >> "$GITHUB_OUTPUT"; say "main is at $(git rev-parse --short=9 FETCH_HEAD), with other $(xargs < reached): left to the next run";;
+            *) cat reached; exit $r;;
+          esac
+      # the searches of earlier runs, each under the name of all that it read (docs/isel.md, "The search cache"). actions/cache v6.1.0
+      - if: steps.main.outputs.old != '1'
+        uses: ./.ci/.github/actions/ctil
+        with: { save-build-cache: 'false' }
+      - if: steps.main.outputs.old != '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: kept1-${{ inputs.machine }}-${{ inputs.mode }}-${{ inputs.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: kept1-${{ inputs.machine }}-${{ inputs.mode }}-${{ inputs.cpu }}-
+      - name: The searches
+        id: search
+        if: steps.main.outputs.old != '1'
+        run: |
+          mkdir -p kept; had=$(find kept -type f | wc -l); find kept -type f -printf '%P %s\n' | sort > names
+          bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
+          echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          # with the sizes: a new answer goes to the end of kept/pack's file, and no name changes
+          if find kept -type f -printf '%P %s\n' | sort | cmp -s names; then echo "same=1" >> "$GITHUB_OUTPUT"; fi
+      # after a red run too: what was found is kept. Not when all of it was there: the folder that was fetched stays the newest.
+      # An output that is not set equals '0' for GitHub (null is 0), so the output is asked for '1'
+      - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.same != '1'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: kept
+          key: kept1-${{ inputs.machine }}-${{ inputs.mode }}-${{ inputs.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # whoever takes the set believes it where it has no plan. So a plan that the last published set had may not go unsaid: with the same
+      # definitions of the instruction sets it is an error (a slow machine's time limit), with others it is in the list
+      - name: No plan lost
+        if: steps.main.outputs.old != '1'
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          : > lost; gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null || { echo "nothing published yet"; exit 0; }
+          last=$(awk -F '\t' -v n="$SET" '$2 == n {c = $1} END {print c}' index.tsv); [ -n "$last" ] || { echo "no $SET published yet"; exit 0; }
+          gh release download "plans-$last" -p "$SET.tar.xz"; mkdir last && tar xJf "$SET.tar.xz" -C last
+          python3 .ci/plan-lost.py last plan-set > lost; [ -s lost ] || { echo "every plan of ${last:0:9} is there"; exit 0; }
+          { echo "$SET: $(wc -l < lost) plans that ${last:0:9} had are lost:"; sed 's/^/- /' lost; } | tee -a "$GITHUB_STEP_SUMMARY"
+          git fetch -q --depth 1 origin "$last"; ! git diff --quiet "$last" HEAD -- src/isa
+      - name: The set
+        id: set
+        if: steps.main.outputs.old != '1'
+        run: |
+          mapfile -t gone < <(sed 's/^/lost=/' lost); mapfile -t reads < <(sed 's/^/read=/' plan-reads)
+          python3 .ci/plan-set.py plan-set set "$SET" commit="$(git rev-parse HEAD)" machine="$MACHINE" cpu="$CPU" "${gone[@]}" "${reads[@]}" seconds="$(tail -1 plan-seconds)" \
+            workers="$(nproc)" "searched-on=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "try-${{ env.SET }}", path: "set\nplanfiles", retention-days: 7, if-no-files-found: ignore }
+
+  check:
+    needs: search
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { pattern: "try-${{ inputs.machine }}-${{ inputs.mode || '*' }}-${{ inputs.cpu }}", path: tried, merge-multiple: true }
+      - id: has
+        run: '[ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] && echo "set=1" >> "$GITHUB_OUTPUT" || true'
+      - if: steps.has.outputs.set == '1'
+        uses: ./.ci/.github/actions/ctil
+        with: { save-build-cache: 'false' }
+      - name: The plans from the set
+        run: |
+          [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; [ ! -d tried/set ] || mv tried/set checked; exit 0; }
+          mkdir the-set && tar xJf tried/set/*.tar.xz -C the-set
+          bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/the-set" || exit
+          { echo '```'; grep 'the plan set' plans.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "from the set: $(tail -1 plan-seconds) s; searched: $(sed -n 's/^# seconds //p' tried/set/*.list) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          diff -rq tried/planfiles planfiles && echo "every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
+          mv tried/set checked
+      - name: The kit
+        if: github.event_name == 'pull_request' && hashFiles('build/CMakeCache.txt') != ''
+        run: t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { tail -40 kit.log; exit 1; }; echo "the kit's rest $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "checked-${{ env.SET }}", path: checked, retention-days: 7, if-no-files-found: ignore }

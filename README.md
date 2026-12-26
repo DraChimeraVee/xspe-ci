@@ -46,8 +46,8 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
 - `plans.yml`: the plan searches of the kits in `plan-machines.txt` at one public commit, for x86-64-v3 and v4, znver4 and znver5, as the assets of a
   release `plans-<commit>`; xspe's `XSPE_PLAN_SET=auto` takes them and proves each plan again. Every half hour, and by `gh workflow run plans.yml -f
   main=true` after a landing, for the kits that xspe's main has reached since their last set. `kit-plans.sh` searches, `plan-set.py` packs and lists,
-  `plan-lost.py` finds what a set lost, `plan-reads.py` lists the files it was searched from, a second machine builds from the set, and
-  `plan-publish.sh` publishes it. By hand: `gh workflow run plans.yml -f machines="ps3:hle ps3:mle"`.
+  `plan-lost.py` finds what a set lost, `plan-reads.py` lists the files it was searched from, a second machine builds from the set
+  (`plans-kit.yml`: both for one kit), and `plan-publish.sh` publishes it. By hand: `gh workflow run plans.yml -f machines="ps3:hle ps3:mle"`.
 - `ctil-key.sh`, `.github/actions/ctil`: the ctil that all use, built once for the same sources.
 - No secrets, no games, firmware or keys. Kits, GPU runs and anything that needs a user's files stay on our own machines.
 - `gh run list` shows what a run took.
