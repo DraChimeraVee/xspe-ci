@@ -141,13 +141,15 @@ jobs:
         id: search
         if: steps.main.outputs.old != '1'
         run: |
-          mkdir -p kept; had=$(find kept -type f | wc -l); find kept -type f | sort > names
+          mkdir -p kept; had=$(find kept -type f | wc -l); find kept -type f -printf '%P %s\n' | sort > names
           bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit
           echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-          ! find kept -type f | sort | cmp -s names || echo "new=0" >> "$GITHUB_OUTPUT"
-      # after a red run too: what was found is kept. Not when all of it was there: the folder that was fetched stays the newest
-      - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.new != '0'
+          # with the sizes: a new answer goes to the end of kept/pack's file, and no name changes
+          if find kept -type f -printf '%P %s\n' | sort | cmp -s names; then echo "same=1" >> "$GITHUB_OUTPUT"; fi
+      # after a red run too: what was found is kept. Not when all of it was there: the folder that was fetched stays the newest.
+      # An output that is not set equals '0' for GitHub (null is 0), so the output is asked for '1'
+      - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.same != '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: kept
