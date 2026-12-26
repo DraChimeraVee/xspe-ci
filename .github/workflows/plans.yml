@@ -6,7 +6,7 @@
 # For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
 #
 # Every half hour, and when a landing asks for it (-f main=true), it looks at xspe's main and searches the kits that main has reached since their last
-# published search: those of whose files one changed (reads.tsv, plan-reads.py). At most eight at once by default (-f parallel=N to override): the machines are everybody's. A search that an
+# published search: those of whose files one changed (reads.tsv, plan-reads.py). How many at once: the job `what` says it (-f parallel=N to override). A search that an
 # earlier run did is found in that run's search cache under its own name, so only what changed is searched.
 # When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
 # begun, are left to the next run. The sets that are there are checked and published.
@@ -30,8 +30,8 @@ on:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
       parallel:
-        description: 'jobs at once, at most; empty or 0 uses the default of 8'
-        default: '8'
+        description: 'kits at once, at most, each on one machine; empty or 0: 8 for main, else 12'
+        default: ''
       main:
         description: 'as the timetable: main as it is, and the kits that it reached'
         type: boolean
@@ -56,6 +56,7 @@ jobs:
     outputs:
       sha: ${{ steps.what.outputs.sha }}
       matrix: ${{ steps.what.outputs.matrix }}
+      parallel: ${{ steps.what.outputs.parallel }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -66,9 +67,13 @@ jobs:
           MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'sms jaguar') || '' }}
           CPUS: ${{ inputs.cpus || (github.event_name == 'pull_request' && '["x86-64-v3"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
           MAIN: ${{ github.event_name == 'schedule' || inputs.main }}
+          PARALLEL: ${{ inputs.parallel }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # The account has 20 machines for all its runs. A run for main may be on its way beside a landing's, so the two take 8 and 12: nobody waits
+          # for main's, but a landing waits for its own. Not from what is free now: GitHub reads the number once, and a run is there for an hour
+          parallel=$PARALLEL; [[ "$parallel" =~ ^[1-9][0-9]*$ ]] || { [ "$MAIN" = true ] && parallel=8 || parallel=12; }
           x=https://github.com/scarletnx/xspe.git
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
@@ -84,8 +89,8 @@ jobs:
               echo "no list of what the sets were searched from, so each kit is searched" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           fi
-          { echo "sha=$sha"; echo "matrix=$m"; } >> "$GITHUB_OUTPUT"
-          echo "scarletnx/xspe at $sha, $(jq '.include | length' <<< "$m") sets" >> "$GITHUB_STEP_SUMMARY"
+          { echo "sha=$sha"; echo "matrix=$m"; echo "parallel=$parallel"; } >> "$GITHUB_OUTPUT"
+          echo "scarletnx/xspe at $sha, $(jq '.include | length' <<< "$m") sets, $parallel at once" >> "$GITHUB_STEP_SUMMARY"
 
   ctil:  # built once when missing; each kit's two jobs restore it from the cache
     needs: what
@@ -106,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       # of kits. A kit has one machine at a time, so it is of machines too
-      max-parallel: ${{ fromJSON(inputs.parallel || '8') || 8 }}
+      max-parallel: ${{ fromJSON(needs.what.outputs.parallel) }}
       matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
     uses: ./.github/workflows/plans-kit.yml
     with:
