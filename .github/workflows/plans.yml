@@ -72,7 +72,8 @@ jobs:
           x=https://github.com/scarletnx/xspe.git
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
-          m=$(python3 plan-matrix.py "$MACHINES" "$CPUS")
+          gh release download plan-sets -p seconds.tsv -O seconds.tsv 2> /dev/null || echo "no seconds of earlier searches, so the jobs start in the order of plan-machines.txt"
+          m=$(python3 plan-matrix.py "$MACHINES" "$CPUS" seconds.tsv)
           if [ "$MAIN" = true ]; then
             git clone -q --filter=blob:none --no-checkout "$x" xspe
             if gh release download plan-sets -p reads.tsv -O reads.tsv 2> /dev/null; then

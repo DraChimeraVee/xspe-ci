@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""plan-matrix.py MACHINES CPUS: the jobs of plans.yml as a matrix, {"include": [{"machine", "mode", "cpu"}...]}. MACHINES: names as in
-plan-machines.txt with spaces between, or empty for all of that file's; CPUS: a json array."""
-import json, os, re, sys
+"""plan-matrix.py MACHINES CPUS [SECONDS]: the jobs of plans.yml as a matrix, {"include": [{"machine", "mode", "cpu"}...]}. MACHINES: names as in
+plan-machines.txt with spaces between, or empty for all of that file's; CPUS: a json array. SECONDS: "set<TAB>seconds" lines, plan-publish.sh's
+seconds.tsv. With it the longest search is first: GitHub starts the jobs in this order, and a long one that starts late is what the run waits for.
+A set that it does not have comes before those that it has, as it may be the longest; without the file the order is plan-machines.txt's."""
+import fnmatch, json, os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 names = sys.argv[1].split() or [l.strip() for l in open(os.path.join(here, 'plan-machines.txt')) if l.strip() and not l.startswith('#')]
@@ -13,4 +15,14 @@ if bad:
 jobs = [{'machine': n.partition(':')[0], 'mode': n.partition(':')[2], 'cpu': c} for n in names for c in cpus]
 if not 0 < len(jobs) <= 256:
     sys.exit('plan-matrix.py: %d jobs, and GitHub takes 1 to 256 in a matrix' % len(jobs))
-print(json.dumps({'include': jobs}))
+took = {}
+if len(sys.argv) > 3 and os.path.exists(sys.argv[3]):
+    took = {n: int(s) for n, s in (l.split() for l in open(sys.argv[3]))}
+
+
+def seconds(j):
+    name = '%s-%s-%s' % (j['machine'], j['mode'] or '*', j['cpu'])  # no mode is the machine's own, which the set's name has
+    return max((s for n, s in took.items() if fnmatch.fnmatchcase(n, name)), default=float('inf'))
+
+
+print(json.dumps({'include': sorted(jobs, key=seconds, reverse=True)}))
