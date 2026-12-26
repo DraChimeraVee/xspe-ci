@@ -1,5 +1,5 @@
 # The kits whose plans plans.yml searches: XSPE_MACHINE, or XSPE_MACHINE:XSPE_MODE for a machine with more than one here (each with its mode).
-# In the order they start: the ones that are built the most first.
+# In the order they start where no search's seconds are published yet (plan-matrix.py): the ones that are built the most first.
 ps3:hle
 ps3:mle
 ps2
