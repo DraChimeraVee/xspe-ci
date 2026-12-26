@@ -7,7 +7,9 @@ which some variant's guards held in OLD and none's do in NEW, the first of them,
 A set's file is a list of plans, ((name (cost (guard...) body)...)...), and after it the notes of what has none (xspe's
 src/isel/autopair.lisp). A case is planned when a variant's guards hold and no (:static test a b) of its body comes to NIL there. The values
 asked of a field are those that its guards compare it with, their neighbours, 0 and 1; a test that is not of numbers is asked both ways."""
+from functools import reduce
 import itertools
+import operator
 import os
 import random
 import re
@@ -95,8 +97,9 @@ COMPARE = {'=': lambda a, b: a == b, '/=': lambda a, b: a != b, 'EQL': lambda a,
            '<=': lambda a, b: a <= b, '>=': lambda a, b: a >= b}
 TESTS = {'ZEROP': lambda a: a == 0, 'PLUSP': lambda a: a > 0, 'ODDP': lambda a: a % 2 == 1, 'EVENP': lambda a: a % 2 == 0,
          'LOGBITP': lambda k, a: a >> k & 1 == 1, 'LOGTEST': lambda a, b: a & b != 0}
-NUMBER = {'+': lambda *a: sum(a), '-': lambda a, *b: a - sum(b) if b else -a, '*': lambda a, b: a * b, 'LOGAND': lambda a, b: a & b,
-          'LOGIOR': lambda a, b: a | b, 'LOGXOR': lambda a, b: a ^ b, 'BIT-AT': lambda a, k: a >> k & 1, 'BYTE': lambda n, p: (n, p), 'LDB': byte,
+NUMBER = {'+': lambda *a: sum(a), '-': lambda a, *b: a - sum(b) if b else -a, '*': lambda *a: reduce(operator.mul, a, 1),
+          'LOGAND': lambda *a: reduce(operator.and_, a, -1), 'LOGIOR': lambda *a: reduce(operator.or_, a, 0),
+          'LOGXOR': lambda *a: reduce(operator.xor, a, 0), 'BIT-AT': lambda a, k: a >> k & 1, 'BYTE': lambda n, p: (n, p), 'LDB': byte,
           'ASH': lambda a, k: a << k if k >= 0 else a >> -k, 'MOD': lambda a, b: a % b}
 
 
