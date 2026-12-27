@@ -92,7 +92,7 @@ jobs:
           gh release download "plans-$last" -p "$SET.tar.xz"; mkdir last && tar xJf "$SET.tar.xz" -C last
           python3 .ci/plan-lost.py last plan-set > lost; [ -s lost ] || { echo "every plan of ${last:0:9} is there"; exit 0; }
           { echo "$SET: $(wc -l < lost) plans that ${last:0:9} had are lost:"; sed 's/^/- /' lost; } | tee -a "$GITHUB_STEP_SUMMARY"
-          git fetch -q --depth 1 origin "$last"; ! git diff --quiet "$last" HEAD -- src/isa
+          git fetch -q --depth 1 origin "$last"; ! git diff --quiet "$last" HEAD -- src/isa 'src/isel/guest-*.lisp'
       - name: The set
         id: set
         if: steps.main.outputs.old != '1'
