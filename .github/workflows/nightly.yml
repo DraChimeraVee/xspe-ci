@@ -32,7 +32,7 @@ concurrency:
   group: nightly-${{ github.ref }}
 
 env:
-  DRY: ${{ (github.event_name == 'pull_request' || inputs.names != '' || github.ref != 'refs/heads/main') && '-dry' || '' }}
+  DRY: ${{ (github.event_name == 'pull_request' || inputs.names != '' || inputs.sha != '' || github.ref != 'refs/heads/main') && '-dry' || '' }}
 
 jobs:
   plan:
@@ -44,12 +44,11 @@ jobs:
       list: ${{ steps.plan.outputs.list }}
       trees: ${{ steps.plan.outputs.trees }}
     env:
-      # the dry run of a pull request: eleven tests that were red on main at 252f137895
-      SHA: ${{ github.event_name == 'pull_request' && '252f137895' || inputs.sha }}
+      # the dry run of a pull request: two tests that were red on main at f2dad09bf3 and one that was green
+      SHA: ${{ github.event_name == 'pull_request' && 'f2dad09bf3' || inputs.sha }}
       NAMES: >-
-        ${{ github.event_name == 'pull_request' && 'present_am3d_gpustate present_dx12_opt_parity present_a8_texplan_a610
-        present_a8_texplan_a830 present_trace present_consts present_indices present_interleave present_reuse present_mxreadytrace
-        present_dx12_grv_shader_retire' || inputs.names }}
+        ${{ github.event_name == 'pull_request' && 'present_consts present_a8_texplan_a610 window_wayland_raw_mux'
+        || inputs.names }}
       MACHINE: ${{ github.event_name == 'pull_request' && 'ps3' || inputs.machine }}
     steps:
       # actions/checkout v7.0.1
@@ -113,7 +112,13 @@ jobs:
       - if: github.event_name == 'pull_request'
         run: |
           rm -rf night/before; mkdir -p night/before
-          echo '{"version":1,"machines":{"ps3":{"sha":"0f70470a7478785ecf89d93e863d04ec34d43c54","red":{},"only_there":{},"skipped":{},"errors":[],"date":"2026-12-29","run":""}}}' > night/before/state.json
+          cat > night/before/state.json <<'END'
+          {"version":1,"machines":{
+          "ps3":{"sha":"b6f9ea6b80","date":"2026-12-28","run":"made-up","errors":[],"skipped":{},"only_there":{},
+            "red":{"present_a8_texplan_a610":{"what":"made up","first":"made up","run":"made-up"}}},
+          "gba":{"sha":"b6f9ea6b80","date":"2026-12-27","run":"made-up","errors":[],"skipped":{},"only_there":{},
+            "red":{"window_wayland_raw_mux":{"what":"made up: this line must go, the test is green","first":"made up","run":"made-up"}}}}}
+          END
       - id: newly
         run: python3 .ci/nightly.py --newly --plan-file night/plan.json --results night/parts --state night/before/state.json
       - if: steps.newly.outputs.newly != '0'

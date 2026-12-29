@@ -60,8 +60,15 @@ class Night(unittest.TestCase):
 
     def test_other_machines_stay(self):
         self.night([['b']], {'b': fail()}, machine='gba')
-        text, _ = self.night([['b']], {'b': PASS})
+        text, _ = self.night([['a']], {'a': PASS})
         self.assertIn('| `b` | gba |', text)
+
+    def test_mended_is_taken_off_every_machine(self):
+        self.night([['b', 'c', 'd']], {'b': fail(), 'c': fail(), 'd': fail()}, machine='gba')
+        text, _ = self.night([['b', 'c']], {'b': PASS, 'c': ['skip', 0, 'no device', '']})
+        self.assertNotIn('| `b` |', text)
+        self.assertEqual(sorted(self.state['machines']['gba']['red']), ['c', 'd'])  # skipped or not run is no pass
+        self.assertIn('b', self.state['machines']['gba']['unsure'])
 
     def test_missing_part(self):
         self.night([['a'], ['b']], {'a': PASS}, {'b': fail()})
@@ -163,17 +170,67 @@ class Night(unittest.TestCase):
             if cmd[0] == 'git':
                 return real(cmd, **kw)
             if cmd[0] != 'cmake':
-                red = int(open(os.path.join(src, 'n')).read()) >= 3
+                with open(os.path.join(src, 'n')) as f:
+                    red = int(f.read()) >= 3
                 with open(cmd[cmd.index('--out') + 1], 'w') as f:
                     json.dump({'tests': {'a': fail() if red else PASS}}, f)
             return subprocess.CompletedProcess(cmd, 0)
         ny.subprocess.run = run
         self.addCleanup(setattr, ny.subprocess, 'run', real)
         a = type('A', (), {'src': src, 'out': self.dir, 'probes': 8, 'minutes': 5})
-        self.assertEqual(ny.first_red(a, ['a'], shas[0], shas[5], set()), {'a': shas[3][:10]})
-        self.assertEqual(ny.first_red(a, ['a'], shas[4], shas[5], {'a'}), {'a': shas[4][:10] + ' or before'})
+        self.assertEqual(ny.first_red(a, ['a'], shas[0], shas[5], set()), ({'a': shas[3][:10]}, []))
+        self.assertEqual(ny.first_red(a, ['a'], shas[4], shas[5], {'a'}), ({'a': shas[4][:10] + ' or before'}, []))
         a.probes = 0
-        self.assertEqual(ny.first_red(a, ['a'], shas[0], shas[5], set()), {'a': 'between %s and %s' % (shas[0][:10], shas[5][:10])})
+        self.assertEqual(ny.first_red(a, ['a'], shas[0], shas[5], set()), ({'a': 'between %s and %s' % (shas[0][:10], shas[5][:10])}, []))
+
+    def repository(self, red):
+        """six commits, and a run-tree.py whose verdict on test a at commit number n is red(n, how often it ran before there)"""
+        src, ran = os.path.join(self.dir, 'src'), {}
+        os.makedirs(src)
+
+        def g(*args):
+            return ny.git(src, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', *args)
+        g('init', '-q')
+        shas = []
+        for i in range(6):
+            with open(os.path.join(src, 'n'), 'w') as f:
+                f.write(str(i))
+            g('add', 'n')
+            g('commit', '-qm', str(i))
+            shas.append(g('rev-parse', 'HEAD'))
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if cmd[0] == 'git':
+                return real(cmd, **kw)
+            if cmd[0] != 'cmake':
+                with open(os.path.join(src, 'n')) as f:
+                    n = int(f.read())
+                with open(cmd[cmd.index('--out') + 1], 'w') as f:
+                    json.dump({'tests': {'a': fail() if red(n, ran.get(n, 0)) else PASS}}, f)
+                ran[n] = ran.get(n, 0) + 1
+            return subprocess.CompletedProcess(cmd, 0)
+        ny.subprocess.run = run
+        self.addCleanup(setattr, ny.subprocess, 'run', real)
+        a = type('A', (), {'src': src, 'out': self.dir, 'probes': 8, 'minutes': 5})
+        return a, shas, ran
+
+    def test_green_when_run_again_is_not_searched(self):
+        a, shas, ran = self.repository(lambda n, before: False)
+        first, unsteady = ny.first_red(a, ['a'], shas[0], shas[5], set())
+        self.assertEqual((first, unsteady, ran), ({}, ['a'], {5: 1}))
+        plan = {'machine': 'sms', 'next': 'ps3', 'date': '2026-12-29', 'sha': shas[5], 'listed': 1, 'whole': True, 'parts': [['a']],
+                'not_there': {}, 'began': time.time()}
+        ny.update(self.state, plan, {'a': tuple(fail())}, [], [], first, '', 'http://run', 1, unsteady)
+        text = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('`a` red once at `%s` (sms)' % shas[5][:10], text)
+        self.assertNotIn('| `a` |', text)
+
+    def test_every_probe_green_names_no_commit(self):
+        a, shas, _ = self.repository(lambda n, before: n == 5)  # red at the head, again too, and nowhere before it
+        first, unsteady = ny.first_red(a, ['a'], shas[0], shas[5], set())
+        self.assertEqual(unsteady, [])
+        self.assertTrue(first['a'].startswith('not found'), first)
 
 
 if __name__ == '__main__':

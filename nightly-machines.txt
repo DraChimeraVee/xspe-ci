@@ -1,17 +1,18 @@
 # The machines whose tests nightly.yml runs, one a night in this order: XSPE_MACHINE. The night's date says whose turn it is.
+# Those with the most open work come first.
 ps3
+nx
+wiiu
 ps2
+ctr
 n64
 ps1
 psp
 gc
 wii
-wiiu
 x360
 gba
 nds
-ctr
-nx
 md
 neogeo
 saturn
