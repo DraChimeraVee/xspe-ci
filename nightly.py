@@ -25,10 +25,15 @@ TIMEOUT = 2400  # seconds, of one test
 LIMIT = 65000   # letters of a comment
 
 
+def lines_in(name):
+    with open(os.path.join(HERE, name)) as f:
+        return f.read().splitlines()
+
+
 def rules(name):
     """[(regex, reason)] of the file NAME here: a line "REGEX REASON" each"""
     out = []
-    for line in open(os.path.join(HERE, name)):
+    for line in lines_in(name):
         if line.strip() and not line.startswith('#'):
             rx, _, why = line.strip().partition(' ')
             out.append((re.compile(rx), why.strip()))
@@ -45,7 +50,7 @@ def ruled(table, name):
 
 
 def machines():
-    return [l.strip() for l in open(os.path.join(HERE, 'nightly-machines.txt')) if l.strip() and not l.startswith('#')]
+    return [l.strip() for l in lines_in('nightly-machines.txt') if l.strip() and not l.startswith('#')]
 
 
 def turn(date, every):
@@ -176,7 +181,8 @@ def differs(name, result, src):
         if src and at >= 0:
             path = os.path.join(src, path[at + 1:])
         try:
-            want = open(path, errors='replace').read().splitlines()
+            with open(path, errors='replace') as f:
+                want = f.read().splitlines()
         except OSError:
             want = None
         if want is not None:
@@ -227,15 +233,12 @@ def search(commits, names, probe, limit, deadline):
 
 
 def first_red(a, names, last, head, unsure):
-    """{name: words} on the first red commit of NAMES between LAST (this machine's last night) and HEAD. UNSURE: names without a verdict
-    then, so LAST is looked at too"""
+    """({name: words} on the first red commit between LAST (this machine's last night) and HEAD, [names not steady]). Each of NAMES is run
+    once more at HEAD first: one that is green then is not steady and is not searched. UNSURE: names without a verdict at the last night,
+    so LAST is looked at too"""
     if not names:
-        return {}
-    if last == head:
-        return {n: 'at %s, the same commit as its last night' % head[:10] for n in names}
-    commits = git(a.src, 'rev-list', '--reverse', '--first-parent', '%s..%s' % (last, head)).split()
-    if not commits:
-        return {n: 'between %s and %s' % (last[:10], head[:10]) for n in names}
+        return {}, []
+    commits = [] if last == head else git(a.src, 'rev-list', '--reverse', '--first-parent', '%s..%s' % (last, head)).split()
 
     def probe(i, asked, sha=None):
         sha = sha or commits[i]
@@ -263,6 +266,13 @@ def first_red(a, names, last, head, unsure):
 
     deadline = time.time() + a.minutes * 60
     try:
+        again = probe(-1, names, head)
+        unsteady = [n for n in names if again.get(n) is False]
+        names = [n for n in names if n not in unsteady]
+        if last == head:
+            return {n: 'at %s, the same commit as its last night' % head[:10] for n in names}, unsteady
+        if not commits:
+            return {n: 'between %s and %s' % (last[:10], head[:10]) for n in names}, unsteady
         at, runs = search(commits, names, probe, a.probes, deadline)
         never = [n for n in names if n in unsure and at[n][0] == -1 and at[n][1] == 0]
         older = probe(-1, never, last) if never and runs < a.probes else {}
@@ -272,11 +282,13 @@ def first_red(a, names, last, head, unsure):
     for n, (lo, hi) in at.items():
         if older.get(n):
             out[n] = '%s or before' % last[:10]
+        elif hi == len(commits) - 1 and lo >= 0:  # every probe was green: nothing says that the head is where it began
+            out[n] = 'not found: green at every commit probed between %s and %s' % (last[:10], head[:10])
         elif hi - lo == 1:
             out[n] = commits[hi][:10]
         else:
             out[n] = 'between %s and %s' % ((commits[lo] if lo >= 0 else last)[:10], commits[hi][:10])
-    return out
+    return out, unsteady
 
 
 # ---------------------------------------------------------------- the report
@@ -286,8 +298,9 @@ def some(names, most):
     return ', '.join('`%s`' % n for n in names[:most]) + (' and %d more' % (len(names) - most) if len(names) > most else '')
 
 
-def update(state, plan_, results, errors, lost, first, src, run, secs):
-    """STATE with tonight's machine put in: its reds are those seen red now, and those of its last night that have no verdict now"""
+def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=()):
+    """STATE with tonight's machine put in: its reds are those seen red now, and those of its last night that have no verdict now. A red that another
+    machine listed and that is green tonight is taken off there. UNSTEADY: red tonight and green when run again, listed apart"""
     m, sha = plan_['machine'], plan_['sha']
     before = state['machines'].get(m)
     old, old_there = (before['red'], before['only_there']) if before else ({}, {})
@@ -303,6 +316,8 @@ def update(state, plan_, results, errors, lost, first, src, run, secs):
         ran += 1
         if r[0] == 'pass':
             passed += 1
+        elif n in unsteady:
+            continue
         elif ruled(only_there, n) is not None:
             there[n] = ruled(only_there, n)
         else:
@@ -318,10 +333,17 @@ def update(state, plan_, results, errors, lost, first, src, run, secs):
         asked = {n for p in plan_['parts'] for n in p}
         red.update({n: v for n, v in old.items() if n not in asked})
         there.update({n: v for n, v in old_there.items() if n not in asked})
+    for other, d in state['machines'].items():
+        if other == m:
+            continue
+        for n in [n for n in d['red'] if n in results and results[n][0] == 'pass']:
+            del d['red'][n]
+            d['unsure'] = sorted(set(d.get('unsure', ())) | {n})  # should it be red there again, its last night's commit is looked at too
     skipped.update({n: 'not run: ' + why for n, why in plan_['not_there'].items()})
     state['machines'][m] = {'sha': sha, 'date': plan_['date'], 'run': run, 'listed': plan_['listed'], 'whole': plan_['whole'], 'ran': ran,
                             'passed': passed, 'secs': round(secs), 'skipped': skipped, 'red': red, 'only_there': there,
-                            'errors': errors, 'unsure': sorted(set(lost) | {n for n, r in results.items() if r[0] == 'skip'})}
+                            'errors': errors, 'unsteady': {n: sha[:10] for n in sorted(unsteady)},
+                            'unsure': sorted(set(lost) | set(unsteady) | {n for n, r in results.items() if r[0] == 'skip'})}
     return state
 
 
@@ -346,6 +368,10 @@ def comment(state, machine, after):
         lines.append('No red test.')
     else:
         lines.append('No red test among those that have a verdict.')
+    unsteady = sorted((n, m, c) for m, d in state['machines'].items() for n, c in d.get('unsteady', {}).items())
+    if unsteady:
+        lines += ['', 'Not steady (green when run again, not searched): ' + '; '.join('`%s` red once at `%s` (%s)' % (n, c, m)
+                                                                                    for n, m, c in unsteady[:40]) + '.']
     there = sorted({n: why for d in state['machines'].values() for n, why in d['only_there'].items()}.items())
     if there:
         lines += ['', 'Red only on GitHub\'s machines, not counted: ' + '; '.join('`%s` (%s)' % x for x in there) + '.']
@@ -378,8 +404,8 @@ def report(a):
     before = state['machines'].get(plan_['machine'])
     os.makedirs(a.out, exist_ok=True)
     new = newly_red(results, before, rules('nightly-only-there'))
-    first = first_red(a, new, before['sha'], plan_['sha'], set(before.get('unsure', ()))) if new else {}
-    update(state, plan_, results, errors, lost, first, a.src, a.run, time.time() - plan_['began'])
+    first, unsteady = first_red(a, new, before['sha'], plan_['sha'], set(before.get('unsure', ()))) if new else ({}, [])
+    update(state, plan_, results, errors, lost, first, a.src, a.run, time.time() - plan_['began'], unsteady)
     text = comment(state, plan_['machine'], plan_['next'])
     for name, what in (('comment.md', text), ('state.json', json.dumps(state))):
         with open(os.path.join(a.out, name), 'w') as f:

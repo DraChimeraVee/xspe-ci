@@ -50,7 +50,9 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
   (`plans-kit.yml`: both for one kit), and `plan-publish.sh` publishes it. By hand: `gh workflow run plans.yml -f machines="ps3:hle ps3:mle"`.
 - `nightly.yml`: each night at 05:00 UTC the tests of one machine of `nightly-machines.txt` (the date says whose turn it is) at main's head,
   through `tests.yml`. `nightly.py` keeps the red ones in one comment on xspe's issue 4338, with the first red commit of what is newly red.
-  `nightly-only-there` names tests that are red only here. The workflow writes nothing to xspe: `python3 nightly.py --post`, on a machine
+  A newly red test is run once more
+  before the search (green then: not steady, listed apart), and a listed red that a night sees green is taken off whatever machine
+  reported it. `nightly-only-there` names tests that are red only here. The workflow writes nothing to xspe: `python3 nightly.py --post`, on a machine
   with `gh` logged in, puts the last night's comment on the issue (post from the same account each time, it edits that account's comment).
   Its test is `test-nightly.py`.
 - `ctil-key.sh`, `.github/actions/ctil`: the ctil that all use, built once for the same sources.
