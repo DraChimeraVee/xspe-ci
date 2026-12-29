@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Each night the tests of one machine of scarletnx/xspe at main's head (nightly-machines.txt, the date says whose turn it is), through
+# tests.yml; nightly.py reads the parts' JSONs, searches the first red commit of what is newly red and writes the comment for issue 4338.
+# Nothing here writes to xspe and no token is made for it: the comment is the artifact nightly-comment, and `nightly.py --post` on a
+# person's machine puts it on the issue. The artifact nightly-state is what the next night knows of the nights before.
+# A pull request that changes this runs a short list at a commit whose reds are known; its artifacts are named -dry and no night reads them.
+name: nightly
+run-name: "nightly ${{ inputs.machine || (github.event_name == 'pull_request' && 'dry run') || 'whose turn it is' }}"
+
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: 'XSPE_MACHINE; empty: whose turn it is'
+        default: ''
+      sha:
+        description: 'the commit of scarletnx/xspe, whole; empty: the head of main'
+        default: ''
+      names:
+        description: 'these tests only, with spaces between; empty: all'
+        default: ''
+  pull_request:
+    paths: ['.github/workflows/nightly.yml', '.github/workflows/tests.yml', 'nightly*']
+
+permissions:
+  contents: read
+  actions: read  # the state of the nights before is an artifact of an earlier run
+
+concurrency:
+  group: nightly-${{ github.ref }}
+
+env:
+  DRY: ${{ (github.event_name == 'pull_request' || inputs.names != '' || github.ref != 'refs/heads/main') && '-dry' || '' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      machine: ${{ steps.plan.outputs.machine }}
+      sha: ${{ steps.plan.outputs.sha }}
+      list: ${{ steps.plan.outputs.list }}
+      trees: ${{ steps.plan.outputs.trees }}
+    env:
+      # the dry run of a pull request: eleven tests that were red on main at 252f137895
+      SHA: ${{ github.event_name == 'pull_request' && '252f137895' || inputs.sha }}
+      NAMES: >-
+        ${{ github.event_name == 'pull_request' && 'present_am3d_gpustate present_dx12_opt_parity present_a8_texplan_a610
+        present_a8_texplan_a830 present_trace present_consts present_indices present_interleave present_reuse present_mxreadytrace
+        present_dx12_grv_shader_retire' || inputs.names }}
+      MACHINE: ${{ github.event_name == 'pull_request' && 'ps3' || inputs.machine }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: refs/heads/main, fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - run: if [ -n "$SHA" ]; then git checkout -q --detach "$SHA"; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/agent-tools, path: .agent-tools, persist-credentials: false }
+      - id: turn
+        run: |
+          [ -n "$MACHINE" ] || MACHINE=$(PYTHONPATH=.ci python3 -c 'import datetime, nightly; print(nightly.turn(datetime.datetime.now(datetime.timezone.utc).date(), nightly.machines())[0])')
+          echo "machine=$MACHINE" >> "$GITHUB_OUTPUT"
+      - uses: ./.ci/.github/actions/tree
+        with: { machine: "${{ steps.turn.outputs.machine }}" }
+      - id: plan
+        run: python3 .ci/nightly.py --plan --src . --agent-tools .agent-tools --out plan.json --machine "${{ steps.turn.outputs.machine }}" --names "$NAMES"
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: nightly-plan, path: plan.json, retention-days: 7 }
+
+  tests:
+    needs: plan
+    uses: ./.github/workflows/tests.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      list: ${{ needs.plan.outputs.list }}
+      parts: '[]'
+      trees: ${{ needs.plan.outputs.trees }}
+      machine: ${{ needs.plan.outputs.machine }}
+      ctil: kept
+      tag: nightly
+
+  report:
+    needs: [plan, tests]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ needs.plan.outputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: nightly-plan, path: night }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { pattern: 'part-*', path: night/parts }
+      - name: The state of the nights before
+        run: |
+          # the newest one of a run on main; none: the first night. A request that fails fails the job, and is never a first night
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nightly-state&per_page=50" \
+            -q '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main")] | sort_by(.created_at) | last | .id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > night/before.zip
+            unzip -q night/before.zip -d night/before
+          fi
+      - id: newly
+        run: python3 .ci/nightly.py --newly --plan-file night/plan.json --results night/parts --state night/before/state.json
+      - if: steps.newly.outputs.newly != '0'
+        uses: ./.ci/.github/actions/tree
+        with: { machine: "${{ needs.plan.outputs.machine }}" }
+      - run: >-
+          python3 .ci/nightly.py --report --plan-file night/plan.json --results night/parts --state night/before/state.json --src .
+          --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --out night/out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "nightly-comment${{ env.DRY }}", path: night/out/comment.md, retention-days: 90 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "nightly-state${{ env.DRY }}", path: night/out/state.json, retention-days: 90 }

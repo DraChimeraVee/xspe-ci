@@ -31,6 +31,15 @@ on:
       tag:
         description: 'a word for the title'
         default: 'by hand'
+  workflow_call:  # nightly.yml: the same list, in its own run
+    inputs:
+      sha: { type: string, required: true }
+      list: { type: string, required: true }
+      parts: { type: string, default: '[0]' }
+      trees: { type: string, default: '[]' }
+      machine: { type: string, default: ps3 }
+      ctil: { type: string, default: 'build' }
+      tag: { type: string, default: 'by hand' }
 
 permissions:
   contents: read
