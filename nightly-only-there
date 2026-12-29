@@ -1,2 +1,4 @@
 # Tests of scarletnx/xspe that are red on GitHub's machines and on none of ours: REGEX (the whole name) REASON. nightly.py names them in a
 # line of their own and does not count them as red. A test that cannot run there at all belongs in tests-not-there.
+window_wayland_lease(baked)? does not compile there: drm.h of the runner defines drm_syncobj_create a second time
+window_wayland_raw(_iouring)? no GPU there, so the test's compositor offers no dma-buf
