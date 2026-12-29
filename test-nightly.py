@@ -94,6 +94,13 @@ class Night(unittest.TestCase):
         self.assertFalse(m['red'])
         self.assertIn('not counted: `window_wayland_lease` (no GPU there)', text)
 
+    def test_the_list_of_reds_only_there(self):
+        table = self.only('nightly-only-there')
+        for n in ('window_wayland_lease', 'window_wayland_leasebaked', 'window_wayland_raw', 'window_wayland_raw_iouring'):
+            self.assertIsNotNone(ny.ruled(table, n), n)
+        for n in ('window_wayland_leasefloor', 'window_wayland_raw_mux', 'window_wayland_raw_baked'):
+            self.assertIsNone(ny.ruled(table, n), n)
+
     def test_short_list_keeps_the_rest(self):
         self.night([['a', 'b']], {'a': fail(), 'b': fail()})
         _, m = self.night([['a']], {'a': PASS}, whole=False)

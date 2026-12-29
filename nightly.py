@@ -438,7 +438,7 @@ def main(argv):
         ap.add_argument(o, default='')
     ap.add_argument('--repo', default=CI_REPO)
     ap.add_argument('--issue', type=int, default=ISSUE)
-    ap.add_argument('--probes', type=int, default=8)
+    ap.add_argument('--probes', type=int, default=16)
     ap.add_argument('--minutes', type=int, default=150)
     a = ap.parse_args(argv)
     if a.plan:
