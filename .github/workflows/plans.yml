@@ -30,7 +30,7 @@ on:
         description: 'the processors (XSPE_CPU_MODEL), a json array'
         default: '["x86-64-v3","x86-64-v4","znver4","znver5"]'
       parallel:
-        description: 'kits at once, at most, each on one machine; empty or 0: 8 for main, else 12'
+        description: 'kits at once, at most, each on one machine; empty or 0: 4 for main, else 10'
         default: ''
       main:
         description: 'as the timetable: main as it is, and the kits that it reached'
@@ -71,9 +71,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          # The account has 20 machines for all its runs. A run for main may be on its way beside a landing's, so the two take 8 and 12: nobody waits
-          # for main's, but a landing waits for its own. Not from what is free now: GitHub reads the number once, and a run is there for an hour
-          parallel=$PARALLEL; [[ "$parallel" =~ ^[1-9][0-9]*$ ]] || { [ "$MAIN" = true ] && parallel=8 || parallel=12; }
+          # The account has 20 machines for all its runs. Keep 6 free for machines.yml landings even when a main run and a
+          # plan group overlap (4 + 10 = 14): nobody waits for main's, a plan group takes 10, and landings never stall behind
+          # plan searches. Not from what is free now: GitHub reads the number once, and a run is there for an hour
+          parallel=$PARALLEL; [[ "$parallel" =~ ^[1-9][0-9]*$ ]] || { [ "$MAIN" = true ] && parallel=4 || parallel=10; }
           x=https://github.com/scarletnx/xspe.git
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
