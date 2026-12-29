@@ -156,7 +156,12 @@ def newly_red(results, before, only_there):
 
 def plain(line):
     line = re.sub(r'/home/runner/work/[^/]+/[^/]+/', '', line.strip()).replace('`', "'").replace('|', '\\|')
+    line = re.sub(r'^ctil: \S+:\d+: ', '', line)
     return line if len(line) <= 90 else line[:87] + '...'
+
+
+def lines_of(x):
+    return '1 line' if len(x) == 1 else '%d lines' % len(x)
 
 
 def differs(name, result, src):
@@ -164,7 +169,7 @@ def differs(name, result, src):
     verdict, _, words, out = result
     if verdict == 'timeout':
         return 'ran past %d s' % TIMEOUT
-    gold = re.search(r'^\s*(?:CMake Error.*)?output differs from (\S+?)(?:, and not only.*)?$', words, re.M)
+    gold = re.search(r'output differs from\s+(\S+?\.\w+)\b', words)  # CMake wraps its message: the path may be on the next line
     if gold and out:
         path = gold[1]
         at = path.find('/tests/')
@@ -182,18 +187,18 @@ def differs(name, result, src):
                     gone += want[i:j]
                     new += got[k:l]
             if new and gone:
-                return 'its golden file: %d lines gone, %d new, first `%s` now `%s`' % (len(gone), len(new), plain(gone[0]), plain(new[0]))
+                return 'its golden file: %s gone, %d new, first `%s` now `%s`' % (lines_of(gone), len(new), plain(gone[0]), plain(new[0]))
             if new:
-                return 'its golden file: %d new lines, first `%s`' % (len(new), plain(new[0]))
+                return 'its golden file: %s new, first `%s`' % (lines_of(new), plain(new[0]))
             if gone:
-                return 'its golden file: %d lines are missing, first `%s`' % (len(gone), plain(gone[0]))
+                return 'its golden file: %s missing, first `%s`' % (lines_of(gone), plain(gone[0]))
     lines = words.splitlines()
     for rx in (r'\berror:', r'[Aa]ssert', r'CMake Error', r'FAIL', r'\bfail', r'not run', r'differ'):
         for i, line in enumerate(lines):
             if re.search(rx, line):
                 if line.strip().startswith('CMake Error') and i + 1 < len(lines):
                     line = lines[i + 1]
-                return '`%s`' % plain(line)
+                return '`%s`' % plain(re.sub(r': \(ERROR .*', '', line))
     return '`%s`' % plain(next((l for l in reversed(lines) if l.strip()), 'no words from the test'))
 
 

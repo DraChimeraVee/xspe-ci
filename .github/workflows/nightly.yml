@@ -3,7 +3,7 @@
 # tests.yml; nightly.py reads the parts' JSONs, searches the first red commit of what is newly red and writes the comment for issue 4338.
 # Nothing here writes to xspe and no token is made for it: the comment is the artifact nightly-comment, and `nightly.py --post` on a
 # person's machine puts it on the issue. The artifact nightly-state is what the next night knows of the nights before.
-# A pull request that changes this runs a short list at a commit whose reds are known; its artifacts are named -dry and no night reads them.
+# A pull request that changes this runs a short list at a commit whose reds are known, with a made-up night before; its artifacts are named -dry and no night reads them.
 name: nightly
 run-name: "nightly ${{ inputs.machine || (github.event_name == 'pull_request' && 'dry run') || 'whose turn it is' }}"
 
@@ -109,6 +109,11 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > night/before.zip
             unzip -q night/before.zip -d night/before
           fi
+      # a pull request's dry run has no night before: it makes one up, so that the search of the first red commit runs too
+      - if: github.event_name == 'pull_request'
+        run: |
+          rm -rf night/before; mkdir -p night/before
+          echo '{"version":1,"machines":{"ps3":{"sha":"0f70470a7478785ecf89d93e863d04ec34d43c54","red":{},"only_there":{},"skipped":{},"errors":[],"date":"2026-12-29","run":""}}}' > night/before/state.json
       - id: newly
         run: python3 .ci/nightly.py --newly --plan-file night/plan.json --results night/parts --state night/before/state.json
       - if: steps.newly.outputs.newly != '0'

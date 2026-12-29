@@ -103,8 +103,9 @@ class Night(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, 'tests', 'golden'))
         with open(os.path.join(self.dir, 'tests', 'golden', 't.out'), 'w') as f:
             f.write('one\ntwo\n')
-        words = 'CMake Error at x (message):\n  output differs from /home/runner/work/r/r/tests/golden/t.out\n  got: /tmp/t.got\n'
-        self.assertEqual(ny.differs('t', ['fail', 1, words, 'one\nvkp 70\ntwo\n'], self.dir), 'its golden file: 1 new lines, first `vkp 70`')
+        words = 'CMake Error at x (message):\n  output differs from\n  /home/runner/work/r/r/tests/golden/t.out\n\n  got: /tmp/t.got\n'
+        self.assertEqual(ny.differs('t', ['fail', 1, words, 'one\nvkp 70\ntwo\n'], self.dir), 'its golden file: 1 line new, first `vkp 70`')
+        self.assertEqual(ny.differs('a', fail('ctil: /home/runner/work/r/r/x.lisp:5: The assertion (= N 2) failed.'), ''), '`The assertion (= N 2) failed.`')
         self.assertIn('2 lines gone', ny.differs('t', ['fail', 1, words, 'three\n'], self.dir))
 
     def test_turn(self):
