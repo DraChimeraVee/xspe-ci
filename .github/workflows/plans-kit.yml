@@ -23,7 +23,7 @@ on:
         type: string
         required: true
       main:
-        description: "a run for main: a kit whose files main has changed since is left to the next run"
+        description: "a run for main: a kit whose files main has changed since is left to the next run (unless skipped twice in a row or 6 h old)"
         type: boolean
         default: false
 
@@ -51,9 +51,22 @@ jobs:
           case $r in
             0) ;;
             3) say "$(cat reached), so this is searched";;
-            10) echo "old=1" >> "$GITHUB_OUTPUT"; say "main is at $(git rev-parse --short=9 FETCH_HEAD), with other $(xargs < reached): left to the next run";;
+            10)
+              gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null || : > index.tsv
+              gh release download plan-sets -p skips.tsv -O skips.tsv 2> /dev/null || : > skips.tsv
+              sr=0
+              python3 .ci/plan-skip.py check --reads reads.tsv --index index.tsv --skips skips.tsv --pattern "$MACHINE-${MODE:-*}-$CPU" --write-skipped skipped > skip-why || sr=$?
+              case $sr in
+                0) say "main is at $(git rev-parse --short=9 FETCH_HEAD), with other $(xargs < reached), but $(cat skip-why): searched at $(git rev-parse --short=9 HEAD)";;
+                10) echo "old=1" >> "$GITHUB_OUTPUT"; say "main is at $(git rev-parse --short=9 FETCH_HEAD), with other $(xargs < reached): left to the next run ($(cat skip-why))";;
+                *) cat skip-why; exit "$sr";;
+              esac
+              ;;
             *) cat reached; exit $r;;
           esac
+      - if: steps.main.outputs.old == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "skipped-${{ inputs.machine }}-${{ inputs.mode || 'default' }}-${{ inputs.cpu }}", path: skipped, retention-days: 1 }
       # the searches of earlier runs, each under the name of all that it read (docs/isel.md, "The search cache"). actions/cache v6.1.0
       - if: steps.main.outputs.old != '1'
         uses: ./.ci/.github/actions/ctil
