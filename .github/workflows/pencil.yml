@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The pictures of every machine of scarletnx/xspe (its tools/pencil), made once a day: one job a machine, then one release asset,
-# pencil.tar.gz of the release "pencil", with every SVG and JSON and an index.json that names the commit and the machines that
-# failed. The site only fetches it. The machines and their first mode are the tree's own (tools/pencil/kit.py --list); none is
-# named here. No secret is used; no game, firmware or key is needed. By hand: gh workflow run pencil.yml -f sha=<commit of xspe>
+# What the page manual/pencil/ of the site shows of scarletnx/xspe (its tools/pencil), made once a day and published as one asset,
+# pencil.tar.gz of the release "pencil": each machine's JSON and SVG, the followed instructions, audit.json and index.json
+# (pencil.py), which says "complete" only when no machine is missing. The site only fetches it. The machines and their first mode are
+# the tree's own (tools/pencil/kit.py --list). They are dealt to at most six jobs by the times of the run before (pencil-secs.tsv
+# where there is none), the longest alone, so that the plan searches keep their runners. No secret is used; no game, firmware or
+# key is needed. By hand: gh workflow run pencil.yml -f sha=<commit of xspe>
 name: pencil
 
 on:
@@ -26,6 +28,7 @@ jobs:
     outputs:
       sha: ${{ steps.what.outputs.sha }}
       machines: ${{ steps.what.outputs.machines }}
+      jobs: ${{ steps.what.outputs.jobs }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -35,20 +38,29 @@ jobs:
       # built once here, so that the machines' jobs all find it in the cache
       - uses: ./.ci/.github/actions/ctil
       - id: what
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          machines=$(python3 tools/pencil/kit.py --list)
-          echo "machines=$machines" >> "$GITHUB_OUTPUT"
+          python3 tools/pencil/kit.py --list > machines.json
+          mkdir previous
+          if gh release download pencil -R "$GITHUB_REPOSITORY" -p pencil.tar.gz -D previous; then
+            tar -xzf previous/pencil.tar.gz -C previous ./index.json || echo "::warning::the last asset is not read"
+          else
+            echo "::notice::no asset of an earlier run: the times are those of pencil-secs.tsv"
+          fi
+          echo "machines=$(cat machines.json)" >> "$GITHUB_OUTPUT"
+          echo "jobs=$(python3 .ci/pencil.py deal --previous previous/index.json --secs .ci/pencil-secs.tsv machines.json)" >> "$GITHUB_OUTPUT"
 
   kit:
     needs: what
     runs-on: ubuntu-24.04
-    timeout-minutes: 45  # nx took 11 minutes on 4 CPUs
+    timeout-minutes: 120  # pencil.py says each job's seconds by the known times
     strategy:
       fail-fast: false
-      max-parallel: 16  # leaves this repository's other workflows some of its 20
       matrix:
-        kit: ${{ fromJSON(needs.what.outputs.machines) }}
+        job: ${{ fromJSON(needs.what.outputs.jobs) }}
+    name: kit ${{ strategy.job-index }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
@@ -56,17 +68,15 @@ jobs:
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/ctil
         with: { save-build-cache: 'false' }
-      - id: draw
-        env:
-          MACHINE: ${{ matrix.kit.machine }}
-          MODE: ${{ matrix.kit.mode }}
+      - env:
+          SHARD: ${{ toJSON(matrix.job) }}
         run: |
-          name=${MACHINE//\//-}
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          python3 tools/pencil/kit.py --ctil "$PWD/ctil-bin/ctil" --timeout 2400 "$MACHINE" "$MODE" "out/$name.svg"
-      # actions/upload-artifact v7.0.2
+          echo "$SHARD" > shard.json
+          python3 .ci/pencil.py draw . ctil-bin/ctil out shard.json
+      # actions/upload-artifact v7.0.2; also after a machine that failed, for those that did not
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: "kit-${{ steps.draw.outputs.name }}", path: out, retention-days: 3 }
+        if: ${{ !cancelled() }}
+        with: { name: "kit-${{ strategy.job-index }}", path: out, retention-days: 3 }
 
   follow:
     needs: what
@@ -99,31 +109,31 @@ jobs:
     permissions:
       contents: write  # the release, in this repository alone
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
       # actions/download-artifact, as plans.yml pins it
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { path: out, merge-multiple: true }
-      - name: One asset
+      - name: index.json and audit.json
         env:
-          GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.what.outputs.sha }}
           MACHINES: ${{ needs.what.outputs.machines }}
         run: |
-          python3 - <<'PY'
-          import json, os, pathlib
-          want = [k['machine'].replace('/', '-') for k in json.loads(os.environ['MACHINES'])]
-          made = [m for m in want if pathlib.Path(f'out/{m}.svg').exists()]
-          missing = [m for m in want if m not in made]
-          pathlib.Path('out/index.json').write_text(json.dumps({'commit': os.environ['SHA'], 'made': made, 'missing': missing}))
-          print(f'{len(made)} of {len(want)} machines; missing: {" ".join(missing) or "none"}')
-          if not made:
-              raise SystemExit('no picture at all: the asset of the day before stays')
-          PY
+          echo "$MACHINES" > machines.json
+          python3 .ci/pencil.py index . out machines.json "$SHA"
+          python3 tools/pencil/audit.py --out out/audit.json || { rm -f out/audit.json; echo "AUDIT_FAILED=true" >> "$GITHUB_ENV"; }
+      - name: One asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           tar -czf pencil.tar.gz -C out .
           gh release view pencil -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
-            gh release create pencil -R "$GITHUB_REPOSITORY" --latest=false --title "Pencil" --notes "The pictures of scarletnx/xspe's machines, replaced daily."
+            gh release create pencil -R "$GITHUB_REPOSITORY" --latest=false --title "Pencil" --notes "What the site's Pencil page shows of scarletnx/xspe, replaced daily."
           gh release upload pencil pencil.tar.gz -R "$GITHUB_REPOSITORY" --clobber
-      - name: A machine that failed shows
+      - name: What failed shows
         env:
-          FAILED: ${{ needs.kit.result != 'success' || needs.follow.result != 'success' }}
+          FAILED: ${{ needs.kit.result != 'success' || needs.follow.result != 'success' || env.AUDIT_FAILED == 'true' }}
         run: |
-          if [ "$FAILED" = true ]; then echo "::error::a picture is missing: index.json names the machines"; exit 1; fi
+          if [ "$FAILED" = true ]; then echo "::error::a machine, a followed instruction or the audit is missing: index.json and the jobs name it"; exit 1; fi
