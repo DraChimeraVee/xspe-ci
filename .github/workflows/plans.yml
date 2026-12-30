@@ -9,7 +9,8 @@
 # published search: those of whose files one changed (reads.tsv, plan-reads.py). How many at once: the job `what` says it (-f parallel=N to override). A search that an
 # earlier run did is found in that run's search cache under its own name, so only what changed is searched.
 # When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
-# begun, are left to the next run. The sets that are there are checked and published.
+# begun, are left to the next run unless it was left out twice in a row or its newest published set is at least 6 hours old (plan-skip.py).
+# The sets that are there are checked and published.
 # No secret, game, firmware or key is needed. A pull request that changes this does two small machines, one with plans, whose kit it
 # builds too, and one without, and publishes nothing.
 name: plans
@@ -41,7 +42,7 @@ on:
         type: boolean
         default: true
   pull_request:
-    paths: ['.github/workflows/plans.yml', '.github/workflows/plans-kit.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'plan-reads.py', 'kit-plans.sh']
+    paths: ['.github/workflows/plans.yml', '.github/workflows/plans-kit.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'plan-reads.py', 'plan-skip.py', 'plan-publish.sh', 'kit-plans.sh']
 
 permissions:
   contents: read
@@ -135,8 +136,10 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { pattern: "checked-*", path: set, merge-multiple: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { pattern: "skipped-*", path: skipped, merge-multiple: true }
       - env:
           SHA: ${{ needs.what.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: bash plan-publish.sh "$SHA" set
+        run: bash plan-publish.sh "$SHA" set skipped
