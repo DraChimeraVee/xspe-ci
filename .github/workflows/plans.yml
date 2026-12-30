@@ -38,7 +38,7 @@ on:
         description: 'the processors (XSPE_CPU_MODEL), a json array; empty: ["x86-64-v3"] with a base, else all four'
         default: ''
       parallel:
-        description: 'kits at once, at most, each on one machine; empty or 0: what is free (plan-watch.py)'
+        description: 'kits at once, at most, each on one machine; empty or 0: 14 with a base, else what is free (plan-watch.py)'
         default: ''
       main:
         description: 'as the timetable: main as it is, and the kits that it reached'
@@ -110,7 +110,7 @@ jobs:
             echo "${base:+${base:0:9}..}${sha:0:9} reaches no kit" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          kind=group; [ "$MAIN" != true ] || kind=main
+          kind=group; [ -z "$BASE" ] || kind=landing; [ "$MAIN" != true ] || kind=main
           slots=$(python3 plan-watch.py slots "$kind" "$PARALLEL")
           parallel=${slots%%$'\t'*}
           { echo "matrix=$m"; echo "parallel=$parallel"; } >> "$GITHUB_OUTPUT"

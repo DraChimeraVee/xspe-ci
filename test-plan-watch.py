@@ -35,6 +35,8 @@ class Slots(unittest.TestCase):
         self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 13)  # they are in the 6
         self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 10)
         self.assertEqual(pw.slots('group', [('plans.yml', 'plans: group (x)', 12)])[0], 4)  # never under 4
+        self.assertEqual(pw.slots('landing', [])[0], 14)  # the number holds for the whole run, so not what is free as it begins
+        self.assertEqual(pw.slots('landing', [('tests.yml', 'tests at x', 20)])[0], 14)
         self.assertEqual(pw.slots('main', [])[0], 4)
         self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 12)])[0], 1)
         self.assertEqual(pw.slots('main', [], '7'), (7, 'as asked'))
