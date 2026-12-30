@@ -31,6 +31,12 @@ for k in ('DISPLAY', 'WAYLAND_DISPLAY'):
 tree = rt.Tree(a.build)
 
 
+def whole(path, most=16 << 20):
+    """the output in PATH, which becomes a golden file: whole, or, past MOST letters, cut with a last line that says so"""
+    said = open(path, errors='replace').read()
+    return said if len(said) <= most else '%s\nrun-tree.py: cut here, at %d of %d letters\n' % (said[:most], most, len(said))
+
+
 def build(names):
     """what the tests NAMES read, made; the steps that took longest said. -> seconds"""
     t, targets = time.time(), rt.targets_for(tree, names) if names else []
@@ -97,7 +103,7 @@ for x in names:
     else:
         words = (why + '\n' + said.get(x, '')).strip()
         got = re.search(r'^\s*got: (/\S+)$', words, re.M)  # goldcmp.cmake's word for the output that is not the golden's
-        got = open(got[1], errors='replace').read()[:400000] if got and os.path.isfile(got[1]) else ''
+        got = whole(got[1]) if got and os.path.isfile(got[1]) else ''
         res[x] = ['timeout' if words.startswith('Timeout') else 'fail', secs.get(x, 0.0), words[-3500:], got]
 extra = {x: secs.get(x, 0.0) for x in states if x not in res}  # the fixtures' setups, which nobody named
 cpu = next((l.split(':', 1)[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?')

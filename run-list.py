@@ -50,7 +50,7 @@ def one(name):
     said = open(said, errors='replace').read() if os.path.isfile(said) else ''
     gold = open(want, errors='replace').read() if os.path.isfile(want) else ''
     diff = ''.join(list(difflib.unified_diff(gold.splitlines(True), said.splitlines(True), 'golden', 'github', n=0))[:60]) if said else ''
-    return name, ['fail', time.time() - t, diff + (r.stdout + r.stderr)[-3000:], said[:400000]]
+    return name, ['fail', time.time() - t, diff + (r.stdout + r.stderr)[-3000:], said[:16 << 20]]
 
 
 res = {}
