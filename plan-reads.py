@@ -6,9 +6,9 @@ changes, no plan does. And the two that say what a kit searches (src/isel/files.
 that searches nothing.
 plan-reads.py reached READS SET OLD NEW, in a checkout with both commits: those of SET's files that changed from OLD to NEW, by READS, the lines
 "set<TAB>file[<TAB>sha256]" of plan-publish.sh's reads.tsv. SET may be a pattern (gba-*-znver5). Exit 0: none, 10: some, 3: READS has no such set.
-plan-reads.py jobs READS NEW < MATRIX: plan-matrix.py's jobs less those that would find what they found: since the commit that the set was searched at
-("set<TAB># commit" in READS) no file of it has changed, and none has come into a folder of src/isa that it reads. An option of ctil that cmake changes
-is not seen."""
+plan-reads.py jobs READS NEW [BASE] < MATRIX: plan-matrix.py's jobs less those that would find what they found: since the commit that the set was searched
+at ("set<TAB># commit" in READS) no file of it has changed, and none has come into a folder of src/isa that it reads. With BASE, the same from BASE to NEW:
+the kits that the change BASE..NEW reaches. A kit that READS does not have is kept. An option of ctil that cmake changes is not seen."""
 import fnmatch, functools, glob, hashlib, json, os, re, subprocess, sys
 
 
@@ -107,10 +107,10 @@ def here(commit):
     return False
 
 
-def stays(reads, name, new):
+def stays(reads, name, new, base=None):
     mine = [f for s, f in table(reads).items() if fnmatch.fnmatchcase(s, name)]
     for files in mine:
-        at = [f[2:] for f in files if f.startswith('# ')]
+        at = [base] if base else [f[2:] for f in files if f.startswith('# ')]
         if len(at) != 1:
             return False
         if not here(at[0]):
@@ -134,9 +134,12 @@ def main(argv=None):
         got = sorted(mine & changed(old, new)[0])
         print('\n'.join(got) or 'none of the %d files' % len(mine))
         sys.exit(10 if got else 0)
-    elif args[:1] == ['jobs'] and len(args) == 3:
+    elif args[:1] == ['jobs'] and len(args) in (3, 4):
+        base = args[3] if len(args) == 4 else None
+        if base and not here(base):
+            sys.exit('plan-reads.py: the base %s is not to be had' % base)
         jobs = json.load(sys.stdin)['include']
-        print(json.dumps({'include': [j for j in jobs if not stays(args[1], '%s-%s-%s' % (j['machine'], j['mode'] or '*', j['cpu']), args[2])]}))
+        print(json.dumps({'include': [j for j in jobs if not stays(args[1], '%s-%s-%s' % (j['machine'], j['mode'] or '*', j['cpu']), args[2], base)]}))
     else:
         sys.exit(__doc__)
 
