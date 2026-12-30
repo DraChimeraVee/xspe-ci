@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """plan-watch.py: what plans.yml does beside its kits. GH_TOKEN, GH_REPO, GITHUB_RUN_ID: gh's and the run's.
 
-plan-watch.py slots group|main [ASKED]: how many kits at once, as "N<TAB>why". ASKED, a number over 0, is taken as it is. Else it is what the
+plan-watch.py slots landing|group|main [ASKED]: how many kits at once, as "N<TAB>why". ASKED, a number over 0, is taken as it is. Else it is what the
 account has free when the run begins: 20 machines, less the 6 kept for landings (machines.yml), less the machines that this repository's other runs
-have (a plans run of main counts 4 whatever it has this moment), less the one that watches. A group takes 4 to 14, main 1 to 4. Runs of the
-account's other repositories cannot be seen with this run's token.
+have (a plans run of main counts 4 whatever it has this moment), less the one that watches. A run by hand (group) takes 4 to 14, main 1 to 4.
+A landing (a run with a base) takes 14 whatever is free: the number holds for the whole run, and what had the machines in the minute it began is
+over long before it; its kits wait in GitHub's queue until then. Runs of the account's other repositories cannot be seen with this run's token.
 
 plan-watch.py wait MATRIX CPU|all SHA publish|dry: follows the kits of the run until those of MATRIX for CPU have been checked, and publishes each
 checked set, of any processor, as it comes (plan-publish.sh; "dry" says only when it would). Exit 1: a search or check of those kits failed; with
@@ -43,9 +44,9 @@ def slots(kind, running, asked=''):
     mains = max(MAIN, sum(of_main)) if of_main else 0
     other = sum(n for w, t, n in running if w != 'machines.yml' and not for_main(w, t))
     free = ACCOUNT - max(LANDINGS, landings) - mains - other - 1
-    low, high = (1, MAIN) if kind == 'main' else (MAIN, MOST)
+    low, high = (1, MAIN) if kind == 'main' else (MOST, MOST) if kind == 'landing' else (MAIN, MOST)
     why = '%d machines, %d kept for landings (%d in use), %d of plans runs for main, %d of other runs, 1 watching: %d free; %s takes %d to %d' % (
-        ACCOUNT, LANDINGS, landings, mains, other, free, 'main' if kind == 'main' else 'a group or a run by hand', low, high)
+        ACCOUNT, LANDINGS, landings, mains, other, free, {'main': 'main', 'landing': 'a landing'}.get(kind, 'a run by hand'), low, high)
     return min(high, max(low, free)), why
 
 
@@ -125,7 +126,7 @@ def wait(kits, sha, dry, everything, ask_jobs, ask_artifacts, put, sleep=time.sl
 
 
 def main(args):
-    if args[:1] == ['slots'] and args[1:2] in (['group'], ['main']) and len(args) <= 3:
+    if args[:1] == ['slots'] and args[1:2] in (['landing'], ['group'], ['main']) and len(args) <= 3:
         print('%d\t%s' % slots(args[1], running_now(), args[2] if len(args) == 3 else ''))
         return 0
     if args[:1] == ['wait'] and len(args) == 5 and args[4] in ('publish', 'dry'):
