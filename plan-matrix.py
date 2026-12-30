@@ -3,7 +3,8 @@
 """plan-matrix.py MACHINES CPUS [SECONDS]: the jobs of plans.yml as a matrix, {"include": [{"machine", "mode", "cpu"}...]}. MACHINES: names as in
 plan-machines.txt with spaces between, or empty for all of that file's; CPUS: a json array. SECONDS: "set<TAB>seconds" lines, plan-publish.sh's
 seconds.tsv. With it the longest search is first: GitHub starts the jobs in this order, and a long one that starts late is what the run waits for.
-A set that it does not have comes before those that it has, as it may be the longest; without the file the order is plan-machines.txt's."""
+A set that it does not have comes before those that it has, as it may be the longest; without the file the order is plan-machines.txt's.
+The x86-64-v3 jobs come before all others, longest first among themselves: a landing waits for them alone."""
 import fnmatch, json, os, re, sys
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -25,4 +26,4 @@ def seconds(j):
     return max((s for n, s in took.items() if fnmatch.fnmatchcase(n, name)), default=float('inf'))
 
 
-print(json.dumps({'include': sorted(jobs, key=seconds, reverse=True)}))
+print(json.dumps({'include': sorted(jobs, key=lambda j: (j['cpu'] != 'x86-64-v3', -seconds(j)))}))
