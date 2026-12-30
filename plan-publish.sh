@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # plan-publish.sh COMMIT DIR [SKIPPED_DIR]: the sets in DIR (plan-set.py's .tar.xz and .list) as assets of the release plans-COMMIT, then a line of each in index.tsv
 # of the release plan-sets, "commit<TAB>name<TAB>sha256<TAB>size", the last one last (xspe's cmake/planset.cmake reads it).
-# Beside it reads.tsv, "name<TAB>file": what each set's last searches read of xspe (plan-reads.py), and "name<TAB># commit"; a kit with nothing to
+# Beside it reads.tsv, "name<TAB>file[<TAB>sha256]": what each set's last searches read of xspe (plan-reads.py), and "name<TAB># commit"; a kit with nothing to
 # search (a .list alone) is only there. seconds.tsv, "name<TAB>seconds": the longest that a set's searches ever took, for the order of the next
 # run's jobs (plan-matrix.py). Not the last time: of searches that the search cache had it says nothing about the next ones.
 # skips.tsv, "name<TAB>count": consecutive runs a kit was skipped because main moved (plan-skip.py). GH_TOKEN, GH_REPO: gh's.
