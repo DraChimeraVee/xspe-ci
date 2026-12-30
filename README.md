@@ -48,6 +48,9 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
   main=true` after a landing, for the kits that xspe's main has reached since their last set. `kit-plans.sh` searches, `plan-set.py` packs and lists,
   `plan-lost.py` finds what a set lost, `plan-reads.py` lists the files it was searched from, a second machine builds from the set
   (`plans-kit.yml`: both for one kit), and `plan-publish.sh` publishes it. By hand: `gh workflow run plans.yml -f machines="ps3:hle ps3:mle"`.
+  For a group that is about to land: `gh workflow run plans.yml -f sha=<its commit> -f base=<main's commit>`: the kits that base..sha reaches, for
+  x86-64-v3, published as they are checked; the job "the landing may go" says when. `plan-watch.py` waits, publishes as sets come and chooses how
+  many kits run at once. A base older than sha's merge base with main reaches more kits than the group does.
 - `nightly.yml`: each night at 05:00 UTC the tests of one machine of `nightly-machines.txt` (the date says whose turn it is) at main's head,
   through `tests.yml`. `nightly.py` keeps the red ones in one comment on xspe's issue 4338, with the first red commit of what is newly red.
   A newly red test is run once more

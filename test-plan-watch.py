@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""test-plan-watch.py: plan-watch.py, plan-matrix.py's order, plan-reads.py jobs with a base, and plan-publish.sh called more than once."""
+import importlib.util, json, os, shutil, subprocess, sys, tempfile, time, unittest
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), os.path.join(HERE, name + '.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+pw, pr = load('plan-watch'), load('plan-reads')
+SHA = 'a' * 40
+
+
+def kit(machine, cpu='x86-64-v3', mode=''):
+    return {'machine': machine, 'mode': mode, 'cpu': cpu}
+
+
+def job(name, part, conclusion='success'):
+    return {'name': '%s / %s' % (name, part), 'status': 'completed' if conclusion else 'in_progress', 'conclusion': conclusion}
+
+
+class Slots(unittest.TestCase):
+    def test_what_is_free(self):
+        main = ('plans.yml', 'plans: main (schedule)', 1)
+        self.assertEqual(pw.slots('group', [])[0], 13)  # 20 - 6 for landings - 1 watching
+        self.assertEqual(pw.slots('group', [main])[0], 9)  # main counts 4, whatever it has this moment
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 13)  # they are in the 6
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 10)
+        self.assertEqual(pw.slots('group', [('plans.yml', 'plans: group (x)', 12)])[0], 4)  # never under 4
+        self.assertEqual(pw.slots('main', [])[0], 4)
+        self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 12)])[0], 1)
+        self.assertEqual(pw.slots('main', [], '7'), (7, 'as asked'))
+        self.assertIn('6 kept for landings', pw.slots('group', [])[1])
+
+
+class Wait(unittest.TestCase):
+    kits = [kit('sms'), kit('ps3', mode='hle')]
+
+    def run_wait(self, polls, everything=False, kits=None):
+        put, at = [], [0]
+
+        def jobs():
+            at[0] = min(at[0] + 1, len(polls))
+            return polls[at[0] - 1][0]
+        bad = pw.wait(kits or self.kits, SHA, False, everything, jobs, lambda: polls[at[0] - 1][1],
+                      lambda n, *_: put.append(n), sleep=lambda s: None, say=lambda x: None)
+        return bad, put, at[0]
+
+    def test_publishes_as_they_come_and_ends_with_the_last_check(self):
+        a, b = 'sms  x86-64-v3', 'ps3 hle x86-64-v3'  # no mode: two spaces, as GitHub shows the name
+        polls = [([job(a, 'search'), job(a, 'check', None)], []),
+                 ([job(a, 'search'), job(a, 'check')], ['checked-sms']),
+                 ([job(a, 'check'), job(b, 'search'), job(b, 'check')], ['checked-sms', 'checked-ps3', 'skipped-x'])]
+        bad, put, n = self.run_wait(polls)
+        self.assertEqual((bad, put, n), ([], [['checked-sms'], ['checked-ps3']], 3))
+
+    def test_a_failed_search_stops_the_landing_but_not_the_publisher(self):
+        a, b = 'sms  x86-64-v3', 'ps3 hle x86-64-v3'
+        # its check is green: it had no set to check
+        polls = [([job(a, 'search', 'failure'), job(a, 'check')], []),
+                 ([job(a, 'search', 'failure'), job(a, 'check'), job(b, 'check')], ['skipped-y'])]
+        bad, _, n = self.run_wait(polls)
+        self.assertEqual((bad, n), (['sms  x86-64-v3 / search: failure'], 1))
+        bad, put, n = self.run_wait(polls, everything=True)
+        self.assertEqual((put, n), ([['skipped-y']], 2))
+
+    def test_other_processors_do_not_hold_the_landing(self):
+        polls = [([job('sms  x86-64-v3', 'check'), job('sms  znver5', 'check', None)], [])]
+        self.assertEqual(self.run_wait(polls, kits=[kit('sms')])[0], [])
+
+
+class Order(unittest.TestCase):
+    def test_v3_first_longest_first(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with open(d + '/seconds.tsv', 'w') as fp:
+            fp.write('sms-native-x86-64-v3\t10\nps2-x-x86-64-v3\t900\nsms-native-znver5\t20\nps2-x-znver5\t950\n')
+        out = subprocess.run([sys.executable, os.path.join(HERE, 'plan-matrix.py'), 'sms ps2', '["znver5","x86-64-v3"]', d + '/seconds.tsv'],
+                             check=True, capture_output=True, text=True).stdout
+        got = [(j['machine'], j['cpu']) for j in json.loads(out)['include']]
+        self.assertEqual(got, [('ps2', 'x86-64-v3'), ('sms', 'x86-64-v3'), ('ps2', 'znver5'), ('sms', 'znver5')])
+
+
+class Reach(unittest.TestCase):
+    """a group reaches by its own change, and main's run after it was landed as another commit with the same files finds nothing to do"""
+
+    def test_base_and_the_landed_commit(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+
+        def git(*a):
+            return subprocess.run(['git', '-C', d, *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+        def commit(name, text):
+            with open(os.path.join(d, name), 'w') as fp:
+                fp.write(text)
+            git('add', name)
+            git('commit', '-qm', name)
+            return git('rev-parse', 'HEAD')
+        git('init', '-q', '-b', 'main')
+        commit('gba.lisp', '1')
+        base = commit('sms.lisp', '1')
+        git('checkout', '-qb', 'group')
+        group = commit('gba.lisp', '2')
+        git('checkout', '-q', 'main')
+        git('merge', '-q', '--squash', 'group')
+        git('commit', '-qm', 'landed')
+        landed = git('rev-parse', 'HEAD')
+        self.assertNotEqual(group, landed)
+
+        def jobs(at, *a):
+            with open(d + '/reads.tsv', 'w') as fp:
+                for m in ('gba', 'sms'):
+                    fp.write('%s-native-x86-64-v3\t# %s\n%s-native-x86-64-v3\t%s.lisp\n' % (m, at[m], m, m))
+            matrix = json.dumps({'include': [kit('gba'), kit('sms')]})
+            out = subprocess.run([sys.executable, os.path.join(HERE, 'plan-reads.py'), 'jobs', d + '/reads.tsv', *a],
+                                 input=matrix, check=True, capture_output=True, text=True, cwd=d).stdout
+            return [j['machine'] for j in json.loads(out)['include']]
+        self.assertEqual(jobs({'gba': base, 'sms': base}, group, base), ['gba'])
+        self.assertEqual(jobs({'gba': group, 'sms': base}, landed), [])
+
+
+class Publish(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        os.makedirs(self.d + '/bin')
+        os.makedirs(self.d + '/work')
+        shutil.copy(os.path.join(HERE, 'fake-gh.py'), self.d + '/bin/gh')
+        os.chmod(self.d + '/bin/gh', 0o755)
+        self.env = {**os.environ, 'PATH': self.d + '/bin:' + os.environ['PATH'], 'FAKE_REL': self.d + '/rel', 'GH_REPO': 'o/r',
+                    'PLAN_LOCK_WAIT': '0.1'}
+        self.env.pop('GITHUB_STEP_SUMMARY', None)
+
+    def sets(self, sha, *names):
+        d = tempfile.mkdtemp(dir=self.d)
+        for n in names:
+            with open('%s/%s.tar.xz' % (d, n), 'w') as fp:
+                fp.write(n + sha)
+            with open('%s/%s.list' % (d, n), 'w') as fp:
+                fp.write('# commit %s\n# read src/%s\t%s\n# seconds 5\n' % (sha, n, 'f' * 64))
+        return d
+
+    def publish(self, sha, d, **env):
+        return subprocess.run(['bash', os.path.join(HERE, 'plan-publish.sh'), sha, d], cwd=self.d + '/work',
+                              env={**self.env, **env}, capture_output=True, text=True)
+
+    def index(self):
+        with open(self.d + '/rel/plan-sets/index.tsv') as fp:
+            return [tuple(x.split('\t')[:2]) for x in fp.read().splitlines()]
+
+    def test_again_keeps_a_newer_line_last(self):
+        old, new = 'a' * 40, 'b' * 40
+        first = self.sets(old, 'gba')
+        self.assertEqual(self.publish(old, first).returncode, 0)
+        self.assertEqual(self.publish(new, self.sets(new, 'gba')).returncode, 0)
+        r = self.publish(old, first)  # the run's last pass has what an earlier one published
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.index(), [(old, 'gba'), (new, 'gba')])
+        with open(self.d + '/rel/plan-sets/reads.tsv') as fp:
+            self.assertIn('gba\t# ' + new, fp.read())
+
+    def test_a_failed_download_leaves_the_index(self):
+        self.assertEqual(self.publish(SHA, self.sets(SHA, 'gba')).returncode, 0)
+        r = self.publish(SHA, self.sets(SHA, 'sms'), FAKE_FAIL='index.tsv')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.index(), [(SHA, 'gba')])
+        self.assertFalse(os.path.exists(self.d + '/rel/git/ref-locks-plan-sets'))
+
+    def lock(self, age):
+        os.makedirs(self.d + '/rel/git', exist_ok=True)
+        with open(self.d + '/rel/git/' + 'c' * 40, 'w') as fp:
+            fp.write('plan-publish lock %d run 1' % (time.time() - age))
+        with open(self.d + '/rel/git/ref-locks-plan-sets', 'w') as fp:
+            fp.write('c' * 40)
+
+    def test_waits_for_the_lock(self):
+        self.lock(0)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            subprocess.run(['bash', os.path.join(HERE, 'plan-publish.sh'), SHA, self.sets(SHA, 'gba')], cwd=self.d + '/work',
+                           env=self.env, capture_output=True, timeout=1)
+        self.assertFalse(os.path.exists(self.d + '/rel/plan-sets'))
+
+    def test_takes_a_lock_that_was_never_given_back(self):
+        self.lock(3600)
+        r = self.publish(SHA, self.sets(SHA, 'gba'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.index(), [(SHA, 'gba')])
+
+
+if __name__ == '__main__':
+    unittest.main()
