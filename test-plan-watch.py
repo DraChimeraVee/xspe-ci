@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """test-plan-watch.py: plan-watch.py, plan-matrix.py's order, plan-reads.py jobs with a base, and plan-publish.sh called more than once."""
-import importlib.util, json, os, shutil, subprocess, sys, tempfile, time, unittest
+import importlib.util, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -31,6 +31,7 @@ class Slots(unittest.TestCase):
         main = ('plans.yml', 'plans: main (schedule)', 1)
         self.assertEqual(pw.slots('group', [])[0], 13)  # 20 - 6 for landings - 1 watching
         self.assertEqual(pw.slots('group', [main])[0], 9)  # main counts 4, whatever it has this moment
+        self.assertEqual(pw.slots('group', [main, ('plans.yml', 'plans: main (schedule)', 0)])[0], 9)  # the second one waits
         self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 13)  # they are in the 6
         self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 10)
         self.assertEqual(pw.slots('group', [('plans.yml', 'plans: group (x)', 12)])[0], 4)  # never under 4
@@ -49,8 +50,10 @@ class Wait(unittest.TestCase):
         def jobs():
             at[0] = min(at[0] + 1, len(polls))
             return polls[at[0] - 1][0]
-        bad = pw.wait(kits or self.kits, SHA, False, everything, jobs, lambda: polls[at[0] - 1][1],
-                      lambda n, *_: put.append(n), sleep=lambda s: None, say=lambda x: None)
+        def artifacts():  # (id, name): the id is the place in the list, so a name may come twice
+            return list(enumerate(polls[at[0] - 1][1]))
+        bad = pw.wait(kits or self.kits, SHA, False, everything, jobs, artifacts,
+                      lambda n, *_: put.append([name for _, name in n]), sleep=lambda s: None, say=lambda x: None)
         return bad, put, at[0]
 
     def test_publishes_as_they_come_and_ends_with_the_last_check(self):
@@ -70,6 +73,34 @@ class Wait(unittest.TestCase):
         self.assertEqual((bad, n), (['sms  x86-64-v3 / search: failure'], 1))
         bad, put, n = self.run_wait(polls, everything=True)
         self.assertEqual((put, n), ([['skipped-y']], 2))
+
+    def test_gives_up_when_a_kit_never_comes(self):
+        bad = self.run_wait([([job('sms  x86-64-v3', 'check')], [])], everything=True)[0]
+        self.assertIn('1 of 2 kits have no check', bad[0])
+
+    def test_two_artifacts_of_one_name_are_both_taken(self):
+        polls = [([], ['checked-']), ([job('sms  x86-64-v3', 'check')], ['checked-', 'checked-'])]
+        self.assertEqual(self.run_wait(polls, kits=[kit('sms')])[1], [['checked-'], ['checked-']])
+
+    def test_downloads_by_id_and_publishes(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        here, run, got = os.getcwd(), pw.subprocess.run, []
+
+        def ask(*a, binary=False):
+            z = io.BytesIO()
+            with zipfile.ZipFile(z, 'w') as f:
+                f.writestr('k%s.list' % a[1].split('/')[-2], 'x')
+            return z.getvalue()
+        os.chdir(d)
+        os.environ.setdefault('GH_REPO', 'o/r')
+        pw.subprocess.run = lambda a, **k: got.append(sorted(os.listdir(a[3])))
+        try:
+            pw.publish([(1, 'checked-'), (2, 'checked-')], SHA, False, ask=ask)
+        finally:
+            pw.subprocess.run = run
+            os.chdir(here)
+        self.assertEqual(got, [['k1.list', 'k2.list']])
 
     def test_other_processors_do_not_hold_the_landing(self):
         polls = [([job('sms  x86-64-v3', 'check'), job('sms  znver5', 'check', None)], [])]
