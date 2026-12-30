@@ -128,35 +128,7 @@ class PlanSkipTests(unittest.TestCase):
         os.makedirs(skipped_dir)
 
         gh_path = os.path.join(bin_dir, 'gh')
-        with open(gh_path, 'w') as fp:
-            fp.write(
-                '#!/usr/bin/env python3\n'
-                'import os, shutil, sys\n'
-                'rel = os.environ["FAKE_REL"]\n'
-                'args = sys.argv[1:]\n'
-                'if args[:2] == ["release", "view"]:\n'
-                '    sys.exit(0 if os.path.isdir(os.path.join(rel, args[2])) else 1)\n'
-                'if args[:2] == ["release", "create"]:\n'
-                '    os.makedirs(os.path.join(rel, args[2]), exist_ok=True)\n'
-                '    sys.exit(0)\n'
-                'if args[:2] == ["release", "download"]:\n'
-                '    p = args[args.index("-p") + 1]\n'
-                '    o = args[args.index("-O") + 1]\n'
-                '    src = os.path.join(rel, args[2], p)\n'
-                '    if not os.path.exists(src):\n'
-                '        sys.exit(1)\n'
-                '    shutil.copyfile(src, o)\n'
-                '    sys.exit(0)\n'
-                'if args[:2] == ["release", "upload"]:\n'
-                '    tag = args[2]\n'
-                '    dst = os.path.join(rel, tag)\n'
-                '    os.makedirs(dst, exist_ok=True)\n'
-                '    for f in args[3:]:\n'
-                '        if f != "--clobber":\n'
-                '            shutil.copyfile(f, os.path.join(dst, os.path.basename(f)))\n'
-                '    sys.exit(0)\n'
-                'sys.exit(1)\n'
-            )
+        shutil.copy(os.path.join(HERE, 'fake-gh.py'), gh_path)
         os.chmod(gh_path, 0o755)
         ps.write_skipped_markers(skipped_dir, ['gba-hle-x86-64-v3'])
         env = {**os.environ, 'PATH': bin_dir + ':' + os.environ['PATH'], 'FAKE_REL': os.path.join(self.dir, 'releases')}
