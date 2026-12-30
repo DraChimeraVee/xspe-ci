@@ -10,16 +10,17 @@ account's other repositories cannot be seen with this run's token.
 plan-watch.py wait MATRIX CPU|all SHA publish|dry: follows the kits of the run until those of MATRIX for CPU have been checked, and publishes each
 checked set, of any processor, as it comes (plan-publish.sh; "dry" says only when it would). Exit 1: a search or check of those kits failed; with
 a CPU at the first that did, with "all" when all are over. The markers of skipped kits are counted by plan-publish.sh, so only "all" takes them."""
-import json, os, shutil, subprocess, sys, time
+import io, json, os, shutil, subprocess, sys, time, zipfile
 
 ACCOUNT, LANDINGS, MAIN, MOST = 20, 6, 4, 14
+IDLE = 10  # polls with no kit on its way before plan-watch gives up
 HERE = os.path.dirname(os.path.abspath(__file__))
-POLL = 120  # the token has 1000 calls an hour, and the kits use some
+LANDING_POLL, POLL = 60, 120  # seconds; the token has 1000 calls an hour, and the kits use some
 
 
-def gh(*a):
+def gh(*a, binary=False):
     for i in range(4):
-        r = subprocess.run(['gh', *a], capture_output=True, text=True)
+        r = subprocess.run(['gh', *a], capture_output=True, text=not binary)
         if r.returncode == 0:
             return r.stdout
         if i < 3:
@@ -38,7 +39,8 @@ def slots(kind, running, asked=''):
         return int(asked), 'as asked'
     for_main = lambda w, t: w == 'plans.yml' and t.startswith('plans: main')
     landings = sum(n for w, _, n in running if w == 'machines.yml')
-    mains = sum(max(n, MAIN) for w, t, n in running if for_main(w, t))
+    of_main = [n for w, t, n in running if for_main(w, t)]  # one of them runs at a time (plans.yml's concurrency), the others wait
+    mains = max(MAIN, sum(of_main)) if of_main else 0
     other = sum(n for w, t, n in running if w != 'machines.yml' and not for_main(w, t))
     free = ACCOUNT - max(LANDINGS, landings) - mains - other - 1
     low, high = (1, MAIN) if kind == 'main' else (MAIN, MOST)
@@ -78,44 +80,48 @@ def state(kits, jobs):
     return over, bad
 
 
-def publish(names, sha, dry):
-    """the artifacts NAMES of this run, as one call of plan-publish.sh"""
+def publish(new, sha, dry, ask=gh):
+    """the artifacts NEW of this run, [(id, name)], as one call of plan-publish.sh. By id: the kits with nothing to search have one name for all"""
     if dry:
         return
     shutil.rmtree('early', ignore_errors=True)
     for d in ('early/set', 'early/skipped'):
         os.makedirs(d)
-    for n in names:
-        to = 'early/set' if n.startswith('checked-') else 'early/skipped'
-        gh('run', 'download', os.environ['GITHUB_RUN_ID'], '-n', n, '-D', 'early/one')
-        for f in os.listdir('early/one'):
-            os.replace('early/one/' + f, '%s/%s' % (to, f))
-        os.rmdir('early/one')
+    for i, name in new:
+        zipped = ask('api', 'repos/%s/actions/artifacts/%d/zip' % (os.environ['GH_REPO'], i), binary=True)
+        with zipfile.ZipFile(io.BytesIO(zipped)) as z:
+            z.extractall('early/set' if name.startswith('checked-') else 'early/skipped')
     subprocess.run(['bash', os.path.join(HERE, 'plan-publish.sh'), sha, 'early/set', 'early/skipped'], check=True)
 
 
 def wait(kits, sha, dry, everything, ask_jobs, ask_artifacts, put, sleep=time.sleep, say=print, clock=time.time):
-    done, start, failed = set(), clock(), 0
+    done, start, failed, idle = set(), clock(), 0, 0
     takes = ('checked-', 'skipped-') if everything else ('checked-',)
+    pause = POLL if everything else LANDING_POLL
     while True:
-        over, bad = state(kits, ask_jobs())
+        jobs = ask_jobs()
+        over, bad = state(kits, jobs)
         # asked after the jobs: a check that is over has its artifact by now
-        new = sorted(n for n in ask_artifacts() if n.startswith(takes) and n not in done)
+        new = sorted(a for a in ask_artifacts() if a[1].startswith(takes) and a[0] not in done)
         if new:
             try:
                 put(new, sha, dry)
-                done.update(new)
-                say('%5.1f min: %s %d: %s' % ((clock() - start) / 60, 'would publish' if dry else 'published', len(new), ' '.join(new)))
-            except (RuntimeError, subprocess.CalledProcessError) as e:
+                done.update(i for i, _ in new)
+                say('%5.1f min: %s %d: %s' % ((clock() - start) / 60, 'would publish' if dry else 'published', len(new), ' '.join(n for _, n in new)))
+            except (RuntimeError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
                 failed += 1
                 if failed == 3:
                     raise
-                say('not published, tried again in %d s: %s' % (POLL, e))
-                sleep(POLL)
+                say('not published, tried again in %d s: %s' % (pause, e))
+                sleep(pause)
                 continue
         if (bad and not everything) or len(over) == len(kits):
             return bad
-        sleep(POLL)
+        # GitHub shows the next kit's jobs as one ends, so none left for this long means that the missing ones never come
+        idle = 0 if any(' / ' in j['name'] and j['status'] != 'completed' for j in jobs) else idle + 1
+        if idle == IDLE:
+            return bad + ['%d of %d kits have no check, and no kit of the run is queued or running' % (len(kits) - len(over), len(kits))]
+        sleep(pause)
 
 
 def main(args):
@@ -128,7 +134,7 @@ def main(args):
         repo, run = os.environ['GH_REPO'], os.environ['GITHUB_RUN_ID']
         bad = wait(kits, sha, dry, cpu == 'all',
                    lambda: rows('repos/%s/actions/runs/%s/jobs?per_page=100&filter=latest' % (repo, run), 'jobs'),
-                   lambda: [a['name'] for a in rows('repos/%s/actions/runs/%s/artifacts?per_page=100' % (repo, run), 'artifacts')], publish,
+                   lambda: [(a['id'], a['name']) for a in rows('repos/%s/actions/runs/%s/artifacts?per_page=100' % (repo, run), 'artifacts')], publish,
                    say=lambda x: print(x, flush=True))
         for b in bad:
             print('failed: ' + b)
