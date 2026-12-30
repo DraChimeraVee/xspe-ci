@@ -1,42 +1,89 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""plan-reads.py list BUILD: the files of xspe's checkout that the plan searches of the build BUILD are named by, one a line: what each search reads
-(gen/*.bulk, and the BASE of its step) and ctil's own identity (what tools/ctil/ctilid.h is made from). When none of them changes, no plan does. And the two that say what a kit searches (src/isel/files.cmake, the machine's
-own machine.cmake), which are all of a build that searches nothing.
+"""plan-reads.py list BUILD: the files of xspe's checkout that the plan searches of the build BUILD are named by, one a line as "file<TAB>sha256":
+what each search reads (gen/*.bulk, and the BASE of its step) and ctil's own identity (what tools/ctil/ctilid.h is made from). When none of them
+changes, no plan does. And the two that say what a kit searches (src/isel/files.cmake, the machine's own machine.cmake), which are all of a build
+that searches nothing.
 plan-reads.py reached READS SET OLD NEW, in a checkout with both commits: those of SET's files that changed from OLD to NEW, by READS, the lines
-"set<TAB>file" of plan-publish.sh's reads.tsv. SET may be a pattern (gba-*-znver5). Exit 0: none, 10: some, 3: READS has no such set.
+"set<TAB>file[<TAB>sha256]" of plan-publish.sh's reads.tsv. SET may be a pattern (gba-*-znver5). Exit 0: none, 10: some, 3: READS has no such set.
 plan-reads.py jobs READS NEW < MATRIX: plan-matrix.py's jobs less those that would find what they found: since the commit that the set was searched at
 ("set<TAB># commit" in READS) no file of it has changed, and none has come into a folder of src/isa that it reads. An option of ctil that cmake changes
 is not seen."""
-import fnmatch, functools, glob, json, os, re, subprocess, sys
+import fnmatch, functools, glob, hashlib, json, os, re, subprocess, sys
 
 
 def out(*a):
     return subprocess.run(a, check=True, capture_output=True, text=True).stdout
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read(path):
+    with open(path) as fp:
+        return fp.read()
+
+
 def lines(build):
-    src, machine = (re.search(r'^%s:\w+=(.*)$' % k, open(build + '/CMakeCache.txt').read(), re.M)[1] for k in ('CMAKE_HOME_DIRECTORY', 'XSPE_MACHINE'))
+    cache = _read(build + '/CMakeCache.txt')
+    src, machine = (re.search(r'^%s:\w+=(.*)$' % k, cache, re.M)[1] for k in ('CMAKE_HOME_DIRECTORY', 'XSPE_MACHINE'))
     src += '/'
-    text = ''.join(open(x).read() for x in glob.glob(build + '/gen/*.bulk')) + ' '.join(re.findall(r'-DBASE=[^"]*', open(build + '/build.ninja').read()))
-    says = ['src/isel/files.cmake', 'src/sys/%s/machine.cmake' % machine]
+    text = ''.join(_read(x) for x in glob.glob(build + '/gen/*.bulk')) + ' '.join(re.findall(r'-DBASE=[^"]*', _read(build + '/build.ninja')))
+    model_files = [p for p in ('cmake/buildmodel.cmake', 'cmake/hostcpu.c') if os.path.isfile(os.path.join(src, p))]
+    says = ['src/isel/files.cmake', 'src/sys/%s/machine.cmake' % machine] + model_files
     if not text:
-        return says
-    search = re.findall(re.escape(src) + r'([^;"\s|\\$]*\.lisp)', text)
-    ctil = [x[len(src):] for x in out('ninja', '-C', build, '-t', 'inputs', 'tools/ctil/ctilid.h').splitlines() if x.startswith(src)]
-    here = set(out('git', '-C', src, 'ls-files').splitlines())  # not what the build made
-    search, ctil = here & set(search), here & set(ctil)
-    if not search or len(ctil) < 25:
-        sys.exit('plan-reads.py: %s names %d files of its searches and %d of ctil: it is written in another way than this script reads' % (build, len(search), len(ctil)))
-    return sorted(search | ctil | set(says))
+        paths = sorted(says)
+    else:
+        search = re.findall(re.escape(src) + r'([^;"\s|\\$]*\.lisp)', text)
+        ctil = [x[len(src):] for x in out('ninja', '-C', build, '-t', 'inputs', 'tools/ctil/ctilid.h').splitlines() if x.startswith(src)]
+        here = set(out('git', '-C', src, 'ls-files').splitlines())  # not what the build made
+        search, ctil = here & set(search), here & set(ctil)
+        if not search or len(ctil) < 25:
+            sys.exit('plan-reads.py: %s names %d files of its searches and %d of ctil: it is written in another way than this script reads' % (build, len(search), len(ctil)))
+        paths = sorted(search | ctil | set(says))
+    return ['%s\t%s' % (rel, sha256_file(os.path.join(src, rel))) for rel in paths]
+
+
+def parse_line(line):
+    """Parse a reads.tsv line ("set<TAB>file[<TAB>sha256]" or "set<TAB># commit") into (set_name, entry, sha256_or_none)."""
+    parts = line.rstrip('\r\n').split('\t')
+    if len(parts) == 2:
+        return parts[0], parts[1], None
+    if len(parts) == 3:
+        return parts[0], parts[1], parts[2]
+    raise ValueError('plan-reads.py: expected 2 or 3 columns in reads.tsv, got %d: %r' % (len(parts), line))
+
+
+def entries(reads):
+    """Return {set_name: {'commit': commit_or_none, 'files': {relpath: sha256_or_none}}} from READS."""
+    by_set = {}
+    with open(reads) as fp:
+        for x in fp:
+            if not x.strip():
+                continue
+            s, f, sha = parse_line(x)
+            rec = by_set.setdefault(s, {'commit': None, 'files': {}})
+            if f.startswith('# '):
+                rec['commit'] = f[2:]
+            else:
+                rec['files'][f] = sha
+    return by_set
 
 
 @functools.cache
 def table(reads):
     t = {}
-    for x in open(reads):
-        s, f = x.rstrip('\n').split('\t')
-        t.setdefault(s, set()).add(f)
+    with open(reads) as fp:
+        for x in fp:
+            if not x.strip():
+                continue
+            s, f, _ = parse_line(x)
+            t.setdefault(s, set()).add(f)
     return t
 
 
@@ -74,19 +121,25 @@ def stays(reads, name, new):
     return bool(mine)
 
 
-if sys.argv[1:2] == ['list'] and len(sys.argv) == 3:
-    sys.stdout.writelines(x + '\n' for x in lines(sys.argv[2]))
-elif sys.argv[1:2] == ['reached'] and len(sys.argv) == 6:
-    reads, name, old, new = sys.argv[2:]
-    mine = {f for s, files in table(reads).items() if fnmatch.fnmatchcase(s, name) for f in files if not f.startswith('# ')}
-    if not mine:
-        print('%s has no %s' % (reads, name))
-        sys.exit(3)
-    got = sorted(mine & changed(old, new)[0])
-    print('\n'.join(got) or 'none of the %d files' % len(mine))
-    sys.exit(10 if got else 0)
-elif sys.argv[1:2] == ['jobs'] and len(sys.argv) == 4:
-    jobs = json.load(sys.stdin)['include']
-    print(json.dumps({'include': [j for j in jobs if not stays(sys.argv[2], '%s-%s-%s' % (j['machine'], j['mode'] or '*', j['cpu']), sys.argv[3])]}))
-else:
-    sys.exit(__doc__)
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ['list'] and len(args) == 2:
+        sys.stdout.writelines(x + '\n' for x in lines(args[1]))
+    elif args[:1] == ['reached'] and len(args) == 5:
+        reads, name, old, new = args[1:]
+        mine = {f for s, files in table(reads).items() if fnmatch.fnmatchcase(s, name) for f in files if not f.startswith('# ')}
+        if not mine:
+            print('%s has no %s' % (reads, name))
+            sys.exit(3)
+        got = sorted(mine & changed(old, new)[0])
+        print('\n'.join(got) or 'none of the %d files' % len(mine))
+        sys.exit(10 if got else 0)
+    elif args[:1] == ['jobs'] and len(args) == 3:
+        jobs = json.load(sys.stdin)['include']
+        print(json.dumps({'include': [j for j in jobs if not stays(args[1], '%s-%s-%s' % (j['machine'], j['mode'] or '*', j['cpu']), args[2])]}))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()
