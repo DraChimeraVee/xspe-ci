@@ -145,7 +145,7 @@ jobs:
           [[ -z $SHA || $SHA =~ ^[0-9a-f]{40}$ ]] || say "sha is not a whole commit"
           [[ $MACHINE =~ ^[a-z0-9_/.-]+$ ]] || say "machine is no name"
           [[ -z $MODE || $MODE =~ ^[a-z0-9_]+$ ]] || say "arm64_mode is no mode name"
-          [[ $REGEX =~ ^[][A-Za-z0-9_.*+?|()^$-]+$ ]] || say "arm64 regex has unexpected characters"
+          [[ $REGEX =~ ^[][A-Za-z0-9_.*+?|()^\$-]+$ ]] || say "arm64 regex has unexpected characters"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
