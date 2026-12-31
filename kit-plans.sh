@@ -27,6 +27,9 @@ if [ ${#pkgs[@]} -gt 0 ]; then
         echo "kit-apt cache hit: installed $(ls "$KIT_APT_CACHE"/debs/*.deb | wc -l) cached .debs"
       fi
     fi
+    if [ "$installed" -eq 0 ]; then
+      sudo DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq >> apt.log 2>&1 || true
+    fi
   fi
   if [ "$installed" -eq 0 ]; then
     if [ -n "${KIT_APT_CACHE:-}" ]; then
@@ -76,6 +79,7 @@ python3 "$(dirname "$0")/plan-reads.py" list build > plan-reads || { cat plan-re
 
 mapfile -t plans < <(ninja -C build -t targets all | sed -nE 's#^(gen/([a-z0-9_]*pl[0-9]*|x86tiles)\.lisp): .*#\1#p' | sort -u)
 [ ${#plans[@]} -gt 0 ] || { echo "no plan file in this build"; exit 1; }
+printf '%s\n' "${plans[@]}" > plan-targets-all
 
 if [ -n "${PLAN_PAIR:-}" ]; then
   # Filter the bulk manifest to keep host tiles + the requested pair alone so multi-pair kits run pairs in parallel.
@@ -118,6 +122,7 @@ PY
   mapfile -t plans < <(printf '%s\n' "${plans[@]}" | grep -E "^gen/(x86tiles|${PLAN_PAIR}pl[0-9]*)\.lisp$")
   [ ${#plans[@]} -gt 0 ] || { echo "PLAN_PAIR=$PLAN_PAIR matched no plan target"; exit 1; }
 fi
+printf '%s\n' "${plans[@]}" > plan-targets-built
 
 echo "${plans[@]}"; t=$SECONDS
 ninja -C build -j 1 "${plans[@]}" 2>&1 | grep -v '^\[' | tail -60 | tee plans.log || exit 1

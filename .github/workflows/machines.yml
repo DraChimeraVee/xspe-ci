@@ -277,7 +277,9 @@ jobs:
         with:
           path: runs
           key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: runs1-${{ matrix.half }}-
+          restore-keys: |
+            runs1-${{ matrix.half }}-
+            runs1-modes-
 
       - if: steps.half.outputs.run && steps.half.outputs.search_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

@@ -51,7 +51,7 @@ on:
         description: 'optional label appended to run-name (used by machines.yml fast-gate dispatch)'
         default: ''
   pull_request:
-    paths: ['.github/workflows/plans.yml', '.github/workflows/plans-kit.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'plan-reads.py', 'plan-skip.py', 'plan-publish.sh', 'plan-watch.py', 'kit-plans.sh']
+    paths: ['.github/workflows/plans.yml', '.github/workflows/plans-kit.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-pack.py', 'plan-secs.py', 'plan-reads.py', 'plan-skip.py', 'plan-publish.sh', 'plan-watch.py', 'kit-plans.sh']
 
 permissions:
   contents: read
@@ -88,8 +88,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = schedule ]; then
             yr=0; ywhy=$(python3 plan-watch.py yield) || yr=$?
+            [ -z "$ywhy" ] || echo "$ywhy" | tee -a "$GITHUB_STEP_SUMMARY"
             if [ "$yr" = 10 ]; then
-              echo "$ywhy" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           fi
