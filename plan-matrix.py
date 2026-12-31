@@ -21,7 +21,7 @@ for raw in open(os.path.join(here, 'plan-machines.txt')):
     if len(cols) == 3:
         pairs_of[name] = (cols[1], cols[2])
 
-A64_CATALOG = {'ps3:hle', 'ps3:mle', 'n64', 'gc', 'wii', 'wiiu', 'x360', 'nx'}
+A64_CATALOG = {'ps3:hle', 'ps3:mle', 'n64', 'gc', 'wii', 'wiiu', 'x360', 'nx:mle'}
 explicit_machines = bool(sys.argv[1].split())
 names = sys.argv[1].split() or catalog
 cpus = json.loads(sys.argv[2])

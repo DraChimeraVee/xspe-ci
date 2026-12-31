@@ -51,8 +51,8 @@ case "$(uname -m)" in
   *) native_cflags="-march=x86-64-v3;-mtune=generic" ;;
 esac
 extra_cpu_args=()
-if [ "$cpu" = "armv8.2-a" ]; then
-  extra_cpu_args+=("-DXSPE_A64_FEATURES=crc32;lse;rdm;fp16")
+if [ "$machine:$mode" = "nx:lle" ]; then
+  extra_cpu_args+=("-DXSPE_MACHINE_INTERP=OFF")
 fi
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DXSPE_MACHINE="$machine" -DXSPE_CPU_MODEL="$cpu" \
   -DXSPE_VK_LIMITS=spec -DXSPE_WITH_SDL3=OFF "-DXSPE_NATIVE_CFLAGS=${native_cflags}" -DXSPE_CTIL_GPU_BACKENDS=none \

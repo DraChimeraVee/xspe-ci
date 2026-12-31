@@ -54,6 +54,7 @@ def build_repo(root):
         'tools/ctil/host.cmake': 'include(${PROJECT_SOURCE_DIR}/cmake/buildcc.cmake)\n',
         'tools/ctil/host/CMakeLists.txt': 'project(ctil_host LANGUAGES C)\n',
         'tools/ctil/lisp/prelude.lisp': '(defpackage :cl)\n',
+        'tools/ctil/c/eval.c': 'int ctil_eval(void) { return 0; }\n',
         'tools/ctil/src/eval.lisp': '(defun ev (x) x)\n',
         'tools/ctil/resolute/common/ctilrt.h': '#include "charset.h"\n',
         'tools/ctil/resolute/common/ctilpool.h': '#define CTIL_POOL 1\n',
@@ -126,6 +127,7 @@ def main():
         real_inputs = [
             'tools/btil/src/main.c',
             'tools/ctil/CMakeLists.txt',
+            'tools/ctil/c/eval.c',
             'tools/ctil/src/eval.lisp',
             'tools/ctil/lisp/prelude.lisp',
             'tools/ctil/resolute/common/ctilrt.h',

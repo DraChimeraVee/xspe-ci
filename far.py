@@ -123,12 +123,12 @@ class Tree:
             'tools/ctil/CMakeLists.txt', check=False))))
         for h in set(re.findall(r'#include\s+"([A-Za-z0-9_.-]+)"', self.git(
                 'grep', '-hoE', r'#include[[:space:]]+"[A-Za-z0-9_.-]+"', self.top, '--',
-                'tools/btil/src', 'tools/ctil/resolute/common/ctilrt.h', check=False))):
+                'tools/btil/src', 'tools/ctil/c', 'tools/ctil/resolute/common/ctilrt.h', check=False))):
             res.add('tools/ctil/resolute/common/' + h)
             res.add('tools/ctil/resolute/vulkan/' + h)
         out = run('git', '-C', self.root, 'ls-tree', '-r', self.top, '--',
                   'tools/btil',
-                  'tools/ctil/CMakeLists.txt', 'tools/ctil/host.cmake', 'tools/ctil/host', 'tools/ctil/lisp', 'tools/ctil/src',
+                  'tools/ctil/CMakeLists.txt', 'tools/ctil/host.cmake', 'tools/ctil/c', 'tools/ctil/host', 'tools/ctil/lisp', 'tools/ctil/src',
                   'CMakeLists.txt',
                   'cmake/buildmodel.cmake', 'cmake/compilercheck.cmake', 'cmake/costauto.cmake', 'cmake/ctilcache.cmake',
                   'cmake/hostcpu.c', 'cmake/hostcpu.cmake', 'cmake/hostisa.cmake', 'cmake/xccid.cmake',
