@@ -29,29 +29,39 @@ def job(name, part, conclusion='success'):
 class Slots(unittest.TestCase):
     def test_what_is_free(self):
         main = ('plans.yml', 'plans: main (schedule)', 1)
-        self.assertEqual(pw.slots('group', [])[0], 14)  # 20 - 6 for landings (no polling watcher)
-        self.assertEqual(pw.slots('group', [main])[0], 10)  # main counts 4, whatever it has this moment
-        self.assertEqual(pw.slots('group', [main, ('plans.yml', 'plans: main (schedule)', 0)])[0], 10)  # the second one waits
-        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 14)  # they are in the 6
-        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 11)
+        self.assertEqual(pw.slots('group', [])[0], 13)  # 20 - 7 for landings (machines.yml: plain + rec + 5 modes)
+        self.assertEqual(pw.slots('group', [main])[0], 9)  # main counts 4, whatever it has this moment
+        self.assertEqual(pw.slots('group', [main, ('plans.yml', 'plans: main (schedule)', 0)])[0], 9)  # the second one waits
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 7)])[0], 13)  # they are in the 7
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 10)])[0], 10)
         self.assertEqual(pw.slots('group', [('plans.yml', 'plans: group (x)', 12)])[0], 4)  # never under 4
-        self.assertEqual(pw.slots('landing', [])[0], 14)  # the number holds for the whole run, so not what is free as it begins
-        self.assertEqual(pw.slots('landing', [('tests.yml', 'tests at x', 20)])[0], 14)
+        self.assertEqual(pw.slots('landing', [])[0], 13)  # the number holds for the whole run, so not what is free as it begins
+        self.assertEqual(pw.slots('landing', [('tests.yml', 'tests at x', 20)])[0], 13)
         self.assertEqual(pw.slots('main', [])[0], 4)
-        self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 13)])[0], 1)
+        self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 12)])[0], 1)
         self.assertEqual(pw.slots('main', [], '7'), (7, 'as asked'))
-        self.assertIn('6 kept for landings', pw.slots('group', [])[1])
+        self.assertIn('7 kept for landings', pw.slots('group', [])[1])
 
     def test_scheduled_yield(self):
-        self.assertIsNone(pw.yield_reason([]))
-        self.assertIsNone(pw.yield_reason([('plans.yml', 'plans: main (schedule)', 'schedule', 10)]))
-        self.assertIsNone(pw.yield_reason([('tests.yml', 'tests at abc', 'workflow_dispatch', 11)]))
-        why_m = pw.yield_reason([('machines.yml', 'machines: main (land 1)', 'workflow_dispatch', 12)])
+        now = 1_700_000_000
+        fresh = now - 2 * 3600   # 2 h old (< 6 h cap)
+        stale = now - 7 * 3600   # 7 h old (>= 6 h cap)
+        self.assertIsNone(pw.yield_reason([], last_main_at=fresh, now=now))
+        self.assertIsNone(pw.yield_reason([('plans.yml', 'plans: main (schedule)', 'schedule', 10)], last_main_at=fresh, now=now))
+        self.assertIsNone(pw.yield_reason([('tests.yml', 'tests at abc', 'workflow_dispatch', 11)], last_main_at=fresh, now=now))
+        why_m = pw.yield_reason([('machines.yml', 'machines: main (land 1)', 'workflow_dispatch', 12)], last_main_at=fresh, now=now)
         self.assertIn('machines.yml #12', why_m)
-        why_p = pw.yield_reason([('plans.yml', 'plans: ps2 (workflow_dispatch)', 'workflow_dispatch', 13)])
+        why_p = pw.yield_reason([('plans.yml', 'plans: ps2 (workflow_dispatch)', 'workflow_dispatch', 13)], last_main_at=fresh, now=now)
         self.assertIn('plans.yml #13', why_p)
-        why_pr = pw.yield_reason([('plans.yml', 'plans: all (pull_request)', 'pull_request', 14)])
+        why_pr = pw.yield_reason([('plans.yml', 'plans: all (pull_request)', 'pull_request', 14)], last_main_at=fresh, now=now)
         self.assertIn('plans.yml #14', why_pr)
+        # 6 h floor: never starve non-v3 main sets when newest non-v3 set is >= 6 h old or missing
+        do_y, msg = pw.yield_decision([('machines.yml', 'machines: main (land 2)', 'workflow_dispatch', 15)], last_main_at=stale, now=now)
+        self.assertFalse(do_y)
+        self.assertIn('7.0 h old', msg)
+        do_y2, msg2 = pw.yield_decision([('machines.yml', 'machines: main (land 3)', 'workflow_dispatch', 16)], last_main_at=None, now=now)
+        self.assertFalse(do_y2)
+        self.assertIn('no prior non-v3 set', msg2)
 
 
 class Wait(unittest.TestCase):
@@ -244,6 +254,107 @@ class Publish(unittest.TestCase):
         r = self.publish(SHA, self.sets(SHA, 'gba'))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.index(), [(SHA, 'gba')])
+
+
+class Pack(unittest.TestCase):
+    """plan-pack.py: full-kit target coverage across pairs and fail-loud lost-plan guard."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def make_part(self, name, all_targets, built_targets, plan_files):
+        p = os.path.join(self.d, name)
+        os.makedirs(os.path.join(p, 'plan-set'), exist_ok=True)
+        with open(os.path.join(p, 'plan-set-name'), 'w') as fp:
+            fp.write('ps2-hle-x86-64-v3\n')
+        with open(os.path.join(p, 'plan-reads'), 'w') as fp:
+            fp.write('src/isa/mips/r5900.lisp\t' + '1' * 64 + '\n')
+        with open(os.path.join(p, 'plan-targets-all'), 'w') as fp:
+            fp.write('\n'.join(all_targets) + '\n')
+        with open(os.path.join(p, 'plan-targets-built'), 'w') as fp:
+            fp.write('\n'.join(built_targets) + '\n')
+        for fn, body in plan_files.items():
+            with open(os.path.join(p, 'plan-set', fn), 'w') as fp:
+                fp.write(body)
+        return p
+
+    def test_merge_complete_passes(self):
+        all_t = ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp', 'gen/vux86pl.lisp']
+        pa = self.make_part('a', all_t, ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp'], {'r5900.lisp': '(((ADD (1 NIL (:LEAF)))) NIL)\n'})
+        pb = self.make_part('b', all_t, ['gen/x86tiles.lisp', 'gen/vux86pl.lisp'], {'vu.lisp': '(((VADD (1 NIL (:LEAF)))) NIL)\n'})
+        out = os.path.join(self.d, 'out')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'plan-pack.py'), 'merge', pa, pb, out], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(out)), ['r5900.lisp', 'vu.lisp'])
+
+    def test_merge_fails_on_uncovered_third_pair(self):
+        all_t = ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp', 'gen/vux86pl.lisp', 'gen/extrapl.lisp']
+        pa = self.make_part('a', all_t, ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp'], {'r5900.lisp': '(((ADD (1 NIL (:LEAF)))) NIL)\n'})
+        pb = self.make_part('b', all_t, ['gen/x86tiles.lisp', 'gen/vux86pl.lisp'], {'vu.lisp': '(((VADD (1 NIL (:LEAF)))) NIL)\n'})
+        out = os.path.join(self.d, 'out')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'plan-pack.py'), 'merge', pa, pb, out], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('gen/extrapl.lisp', r.stderr)
+
+    def test_merge_fails_on_overlap(self):
+        all_t = ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp', 'gen/vux86pl.lisp']
+        pa = self.make_part('a', all_t, ['gen/x86tiles.lisp', 'gen/mipsx86pl.lisp'], {'dup.lisp': '(((ADD (1 NIL (:LEAF)))) NIL)\n'})
+        pb = self.make_part('b', all_t, ['gen/x86tiles.lisp', 'gen/vux86pl.lisp'], {'dup.lisp': '(((ADD (1 NIL (:LEAF)))) NIL)\n'})
+        out = os.path.join(self.d, 'out')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'plan-pack.py'), 'merge', pa, pb, out], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('overlap in plan-set: dup.lisp', r.stderr)
+
+    def test_check_lost_fails_when_isa_unchanged_and_allows_when_isa_changed(self):
+        repo = os.path.join(self.d, 'xspe')
+        os.makedirs(os.path.join(repo, 'src/isa'), exist_ok=True)
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'}
+        git = lambda *a: subprocess.run(['git', '-C', repo, *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
+        git('init', '-q', '-b', 'main')
+        with open(os.path.join(repo, 'src/isa/r5900.lisp'), 'w') as fp:
+            fp.write('v1\n')
+        with open(os.path.join(repo, 'other.lisp'), 'w') as fp:
+            fp.write('1\n')
+        git('add', '.')
+        git('commit', '-qm', 'c1')
+        c1 = git('rev-parse', 'HEAD')
+        with open(os.path.join(repo, 'other.lisp'), 'w') as fp:
+            fp.write('2\n')
+        git('add', 'other.lisp')
+        git('commit', '-qm', 'c2')
+        c2 = git('rev-parse', 'HEAD')
+        with open(os.path.join(repo, 'src/isa/r5900.lisp'), 'w') as fp:
+            fp.write('v2\n')
+        git('add', 'src/isa/r5900.lisp')
+        git('commit', '-qm', 'c3')
+        c3 = git('rev-parse', 'HEAD')
+
+        last_dir, new_dir = os.path.join(self.d, 'last'), os.path.join(self.d, 'new')
+        os.makedirs(last_dir); os.makedirs(new_dir)
+        with open(os.path.join(last_dir, 'r5900.lisp'), 'w') as fp:
+            fp.write('(((ADD (1 NIL (:LEAF))) (SUB (1 NIL (:LEAF)))) NIL)\n')
+        # Drop SUB from new_dir (simulates a lost plan!)
+        with open(os.path.join(new_dir, 'r5900.lisp'), 'w') as fp:
+            fp.write('(((ADD (1 NIL (:LEAF)))) NIL)\n')
+        lost_out = os.path.join(self.d, 'lost')
+
+        # Unchanged src/isa (c1..c2): MUST FAIL RED
+        r1 = subprocess.run([sys.executable, os.path.join(HERE, 'plan-pack.py'), 'check-lost', last_dir, new_dir, lost_out,
+                             '--xspe-dir', repo, '--last-sha', c1, '--new-sha', c2, '--summary', ''],
+                            capture_output=True, text=True)
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn('plans lost with the same ISA/guest definitions', r1.stderr)
+        with open(lost_out) as fp:
+            self.assertIn('r5900.lisp SUB', fp.read())
+
+        # Changed src/isa (c1..c3): allowed, keeping lost recorded
+        r2 = subprocess.run([sys.executable, os.path.join(HERE, 'plan-pack.py'), 'check-lost', last_dir, new_dir, lost_out,
+                             '--xspe-dir', repo, '--last-sha', c1, '--new-sha', c3, '--summary', ''],
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        with open(lost_out) as fp:
+            self.assertIn('r5900.lisp SUB', fp.read())
 
 
 if __name__ == '__main__':

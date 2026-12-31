@@ -41,7 +41,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ---- single-pair path (default when pair1 is empty) ----
@@ -50,7 +50,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}" }
-    outputs: { set: "${{ steps.set.outputs.name }}" }
+    outputs:
+      set: "${{ steps.set.outputs.name }}"
+      old: "${{ steps.main.outputs.old }}"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
@@ -80,10 +82,6 @@ jobs:
               ;;
             *) cat reached; exit $r;;
           esac
-      - name: Publish skip
-        if: steps.main.outputs.old == '1' && inputs.publish
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
-        run: (mkdir -p pub && cd pub && bash "$OLDPWD/.ci/plan-publish.sh" "${{ inputs.sha }}" "" "$OLDPWD/skipped")
       - if: steps.main.outputs.old == '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "skipped-${{ inputs.machine }}-${{ inputs.mode || 'default' }}-${{ inputs.cpu }}", path: skipped, retention-days: 1 }
@@ -102,26 +100,24 @@ jobs:
           path: kept
           key: kept1-${{ inputs.machine }}-${{ inputs.mode }}-${{ inputs.cpu }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: kept1-${{ inputs.machine }}-${{ inputs.mode }}-${{ inputs.cpu }}-
-      - name: The searches
-        id: search
+      - name: Prefetch last published set
         if: steps.main.outputs.old != '1'
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
-          # Prefetch index.tsv and last published archive in background to overlap network wait with plan search.
-          (
-            gh release download plan-sets -p index.tsv -O bg-index.tsv 2> /dev/null || exit 0
-            hit=$(awk -F '\t' -v m="$MACHINE" -v mo="$MODE" -v c="$CPU" '
-              $2 ~ ("^" m "-" (mo == "" ? "[^-]+" : mo) "-" c "$") {c1 = $1; n1 = $2}
-              END {if (c1) print c1 "\t" n1}
-            ' bg-index.tsv)
-            [ -n "$hit" ] || exit 0
-            c1=${hit%%$'\t'*}; n1=${hit#*$'\t'}
-            gh release download "plans-$c1" -p "$n1.tar.xz" -O "bg-$n1.tar.xz" 2> /dev/null || rm -f "bg-$n1.tar.xz"
-          ) > bg-prefetch.log 2>&1 &
-          bg_pid=$!
+          gh release download plan-sets -p index.tsv -O bg-index.tsv 2> /dev/null || exit 0
+          hit=$(awk -F '\t' -v m="$MACHINE" -v mo="$MODE" -v c="$CPU" '
+            $2 ~ ("^" m "-" (mo == "" ? "[^-]+" : mo) "-" c "$") {c1 = $1; n1 = $2}
+            END {if (c1) print c1 "\t" n1}
+          ' bg-index.tsv)
+          [ -n "$hit" ] || exit 0
+          c1=${hit%%$'\t'*}; n1=${hit#*$'\t'}
+          gh release download "plans-$c1" -p "$n1.tar.xz" -O "bg-$n1.tar.xz" 2> /dev/null || rm -f "bg-$n1.tar.xz"
+      - name: The searches
+        id: search
+        if: steps.main.outputs.old != '1'
+        run: |
           mkdir -p kept; had=$(find kept -type f | wc -l); find kept -type f -printf '%P %s\n' | sort > names
-          KIT_APT_CACHE="$HOME/kit-apt" bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || { wait "$bg_pid" 2> /dev/null || true; exit 1; }
-          wait "$bg_pid" 2> /dev/null || true
+          KIT_APT_CACHE="$HOME/kit-apt" bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET_OUT="$PWD/plan-set" || exit 1
           echo "searched in $(tail -1 plan-seconds) s with $(nproc) workers; $had kept from before, $(find kept -type f | wc -l) now" | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           if find kept -type f -printf '%P %s\n' | sort | cmp -s names; then echo "same=1" >> "$GITHUB_OUTPUT"; fi
@@ -141,9 +137,8 @@ jobs:
           if [ -s "bg-$SET.tar.xz" ]; then mv "bg-$SET.tar.xz" "$SET.tar.xz"
           else gh release download "plans-$last" -p "$SET.tar.xz"; fi
           mkdir last && tar xJf "$SET.tar.xz" -C last
-          python3 .ci/plan-lost.py last plan-set > lost; [ -s lost ] || { echo "every plan of ${last:0:9} is there"; exit 0; }
-          { echo "$SET: $(wc -l < lost) plans that ${last:0:9} had are lost:"; sed 's/^/- /' lost; } | tee -a "$GITHUB_STEP_SUMMARY"
-          git fetch -q --depth 1 origin "$last"; ! git diff --quiet "$last" HEAD -- src/isa 'src/isel/guest-*.lisp'
+          git fetch -q --depth 1 origin "$last"
+          python3 .ci/plan-pack.py check-lost last plan-set lost --xspe-dir . --last-sha "$last" --new-sha HEAD
       - name: The set
         id: set
         if: steps.main.outputs.old != '1'
@@ -192,12 +187,35 @@ jobs:
       - name: The kit
         if: github.event_name == 'pull_request' && hashFiles('build/CMakeCache.txt') != ''
         run: t=$SECONDS; cmake --build build --target kit > kit.log 2>&1 || { tail -40 kit.log; exit 1; }; echo "the kit's rest $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Publish set
-        if: inputs.publish
-        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
-        run: (mkdir -p pub && cd pub && bash "$OLDPWD/.ci/plan-publish.sh" "${{ inputs.sha }}" "$OLDPWD/checked")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "checked-${{ needs.search.outputs.set }}", path: checked, retention-days: 7, if-no-files-found: ignore }
+
+  # Isolated publisher for single-pair kits: never checks out or runs xspe code, only publishes verified artifacts.
+  publish:
+    needs: [search, check]
+    if: ${{ !cancelled() && inputs.pair1 == '' && inputs.publish && needs.search.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped') && (needs.search.outputs.old == '1' || needs.search.outputs.set != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - if: needs.search.outputs.old == '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: "skipped-${{ inputs.machine }}-${{ inputs.mode || 'default' }}-${{ inputs.cpu }}", path: skipped }
+      - if: needs.search.outputs.old != '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: "checked-${{ needs.search.outputs.set }}", path: checked }
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          mkdir -p pub
+          if [ "${{ needs.search.outputs.old }}" = "1" ]; then
+            (cd pub && bash "$OLDPWD/.ci/plan-publish.sh" "${{ inputs.sha }}" "" "$OLDPWD/skipped")
+          else
+            (cd pub && bash "$OLDPWD/.ci/plan-publish.sh" "${{ inputs.sha }}" "$OLDPWD/checked")
+          fi
 
   # ---- 2-pair parallel pipeline (pair1 || pair2, then pack + publish) ----
   search-a:
@@ -268,7 +286,7 @@ jobs:
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           if find kept -type f -printf '%P %s\n' | sort | cmp -s names; then echo "same=1" >> "$GITHUB_OUTPUT"; fi
           sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1 > cpu-model
-          mkdir -p out-part && cp -a plan-set planfiles plan-reads plan-seconds plan-set-name cpu-model out-part/
+          mkdir -p out-part && cp -a plan-set planfiles plan-reads plan-seconds plan-set-name plan-targets-all plan-targets-built cpu-model out-part/
           echo "set=$(cat plan-set-name)" >> "$GITHUB_OUTPUT"
       - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.same != '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -306,7 +324,7 @@ jobs:
           { echo '```'; grep 'the plan set' plans.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "$PLAN_PAIR from the set: $(tail -1 plan-seconds) s; searched: $(tail -1 tried/plan-seconds) s" | tee -a "$GITHUB_STEP_SUMMARY"
           diff -rq tried/planfiles planfiles && echo "$PLAN_PAIR: every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
-          mkdir -p checked-part && cp -a tried/plan-set tried/plan-reads tried/plan-seconds tried/plan-set-name tried/cpu-model checked-part/
+          mkdir -p checked-part && cp -a tried/plan-set tried/plan-reads tried/plan-seconds tried/plan-set-name tried/plan-targets-all tried/plan-targets-built tried/cpu-model checked-part/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "checked-${{ needs.search-a.outputs.set }}-${{ inputs.pair1 }}", path: checked-part, retention-days: 7 }
 
@@ -378,7 +396,7 @@ jobs:
           { echo '```'; python3 .ci/plan-secs.py kept; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           if find kept -type f -printf '%P %s\n' | sort | cmp -s names; then echo "same=1" >> "$GITHUB_OUTPUT"; fi
           sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1 > cpu-model
-          mkdir -p out-part && cp -a plan-set planfiles plan-reads plan-seconds plan-set-name cpu-model out-part/
+          mkdir -p out-part && cp -a plan-set planfiles plan-reads plan-seconds plan-set-name plan-targets-all plan-targets-built cpu-model out-part/
           echo "set=$(cat plan-set-name)" >> "$GITHUB_OUTPUT"
       - if: always() && steps.main.outputs.old != '1' && steps.search.outputs.same != '1'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -416,7 +434,7 @@ jobs:
           { echo '```'; grep 'the plan set' plans.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "$PLAN_PAIR from the set: $(tail -1 plan-seconds) s; searched: $(tail -1 tried/plan-seconds) s" | tee -a "$GITHUB_STEP_SUMMARY"
           diff -rq tried/planfiles planfiles && echo "$PLAN_PAIR: every plan file is the searched one" | tee -a "$GITHUB_STEP_SUMMARY" || exit 1
-          mkdir -p checked-part && cp -a tried/plan-set tried/plan-reads tried/plan-seconds tried/plan-set-name tried/cpu-model checked-part/
+          mkdir -p checked-part && cp -a tried/plan-set tried/plan-reads tried/plan-seconds tried/plan-set-name tried/plan-targets-all tried/plan-targets-built tried/cpu-model checked-part/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "checked-${{ needs.search-b.outputs.set }}-${{ inputs.pair2 }}", path: checked-part, retention-days: 7 }
 
@@ -425,6 +443,8 @@ jobs:
     if: ${{ !cancelled() && inputs.pair1 != '' && inputs.pair2 != '' && needs.search-a.result == 'success' && needs.search-b.result == 'success' && (needs.check-a.result == 'success' || needs.check-a.result == 'skipped') && (needs.check-b.result == 'success' || needs.check-b.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}", SHA: "${{ inputs.sha }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -445,37 +465,22 @@ jobs:
       - if: needs.search-a.outputs.old != '1' && needs.search-b.outputs.old != '1'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { name: "checked-${{ needs.search-b.outputs.set }}-${{ inputs.pair2 }}", path: part-b }
-      - name: Merge, check no plan lost, and pack
+      - name: Merge, check full coverage and no plan lost, and pack
         if: needs.search-a.outputs.old != '1' && needs.search-b.outputs.old != '1'
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
           SET=$(cat part-a/plan-set-name)
-          [ "$SET" = "$(cat part-b/plan-set-name)" ] || { echo "mismatched set names: $SET vs $(cat part-b/plan-set-name)"; exit 1; }
-          cmp -s part-a/plan-reads part-b/plan-reads || { echo "plan-reads differ between pairs"; diff -u part-a/plan-reads part-b/plan-reads | head -20; exit 1; }
           echo "SET=$SET" >> "$GITHUB_ENV"
-          mkdir -p plan-set
-          shopt -s nullglob
-          for src in part-a/plan-set/*.lisp; do cp "$src" plan-set/; done
-          for src in part-b/plan-set/*.lisp; do
-            base=$(basename "$src")
-            [ ! -e "plan-set/$base" ] || { echo "overlap in plan-set: $base"; exit 1; }
-            cp "$src" plan-set/
-          done
+          python3 .ci/plan-pack.py merge part-a part-b plan-set
           : > lost
           if gh release download plan-sets -p index.tsv -O index.tsv 2> /dev/null; then
             last=$(awk -F '\t' -v n="$SET" '$2 == n {c = $1} END {print c}' index.tsv)
             if [ -n "$last" ]; then
               gh release download "plans-$last" -p "$SET.tar.xz"
               mkdir last && tar xJf "$SET.tar.xz" -C last
-              python3 .ci/plan-lost.py last plan-set > lost
-              if [ -s lost ]; then
-                { echo "$SET: $(wc -l < lost) plans that ${last:0:9} had are lost:"; sed 's/^/- /' lost; } | tee -a "$GITHUB_STEP_SUMMARY"
-                git clone -q --filter=blob:none --no-checkout https://github.com/scarletnx/xspe.git xspe
-                git -C xspe fetch -q --depth 1 origin "$last" "$SHA"
-                ! git -C xspe diff --quiet "$last" "$SHA" -- src/isa 'src/isel/guest-*.lisp'
-              else
-                echo "every plan of ${last:0:9} is there"
-              fi
+              git clone -q --filter=blob:none --no-checkout https://github.com/scarletnx/xspe.git xspe
+              git -C xspe fetch -q --depth 1 origin "$last" "$SHA"
+              python3 .ci/plan-pack.py check-lost last plan-set lost --xspe-dir xspe --last-sha "$last" --new-sha "$SHA"
             else
               echo "no $SET published yet"
             fi

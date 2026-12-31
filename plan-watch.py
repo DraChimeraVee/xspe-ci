@@ -3,17 +3,22 @@
 """plan-watch.py: what plans.yml does beside its kits. GH_TOKEN, GH_REPO, GITHUB_RUN_ID: gh's and the run's.
 
 plan-watch.py slots landing|group|main [ASKED]: how many kits at once, as "N<TAB>why". ASKED, a number over 0, is taken as it is. Else it is what the
-account has free when the run begins: 20 machines, less the 6 kept for landings (machines.yml), less the machines that this repository's other runs
-have (a plans run of main counts 4 whatever it has this moment), less the one that watches. A run by hand (group) takes 4 to 14, main 1 to 4.
-A landing (a run with a base) takes 14 whatever is free: the number holds for the whole run, and what had the machines in the minute it began is
-over long before it; its kits wait in GitHub's queue until then. Runs of the account's other repositories cannot be seen with this run's token.
+account has free when the run begins: 20 machines, less the 7 kept for landings (machines.yml: plain + rec + 5 modes shards), less the machines
+that this repository's other runs have (a plans run of main counts 4 whatever it has this moment). A run by hand (group) takes 4 to 13, main 1 to 4.
+Note that a 2-pair kit uses two runners side by side. A landing (a run with a base) takes 13 whatever is free: the number holds for the whole run,
+and what had the machines in the minute it began is over long before it; its kits wait in GitHub's queue until then. Runs of the account's other
+repositories cannot be seen with this run's token.
+
+plan-watch.py yield: exits 10 when a scheduled plans.yml run should yield to active landings or manual plans runs, unless the newest published
+non-x86-64-v3 set is at least 6 hours old (or none is published yet), matching plan-skip.py's age cap.
 
 plan-watch.py wait MATRIX CPU|all SHA publish|dry: follows the kits of the run until those of MATRIX for CPU have been checked, and publishes each
 checked set, of any processor, as it comes (plan-publish.sh; "dry" says only when it would). Exit 1: a search or check of those kits failed; with
 a CPU at the first that did, with "all" when all are over. The markers of skipped kits are counted by plan-publish.sh, so only "all" takes them."""
-import io, json, os, shutil, subprocess, sys, time, zipfile
+import datetime, io, json, os, shutil, subprocess, sys, time, zipfile
 
-ACCOUNT, LANDINGS, MAIN, MOST = 20, 6, 4, 14
+ACCOUNT, LANDINGS, MAIN, MOST = 20, 7, 4, 13
+YIELD_MAX_AGE = 6 * 3600  # seconds: same 6 h cap as plan-skip.py so non-v3 main sets never starve
 IDLE = 10  # polls with no kit on its way before plan-watch gives up
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANDING_POLL, POLL = 60, 120  # seconds; the token has 1000 calls an hour, and the kits use some
@@ -61,11 +66,67 @@ def active_runs():
     return got
 
 
-def yield_reason(active):
-    """Reason for a scheduled plans.yml run to yield, or None. Yields to active machines.yml landings and non-schedule plans.yml runs."""
+def parse_iso_time(text):
+    s = text.strip()
+    if s.endswith('Z'):
+        s = s[:-1] + '+00:00'
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def newest_non_v3_timestamp(ask=gh):
+    """Publish timestamp of the newest non-x86-64-v3 set in plan-sets/index.tsv, or None."""
+    try:
+        idx = ask('release', 'download', 'plan-sets', '-p', 'index.tsv', '-O', '-')
+    except RuntimeError:
+        return None
+    commit, set_name = None, None
+    for line in idx.splitlines():
+        parts = line.rstrip('\r\n').split('\t')
+        if len(parts) >= 2 and not parts[1].endswith('-x86-64-v3'):
+            commit, set_name = parts[0], parts[1]
+    if not commit:
+        return None
+    try:
+        data = json.loads(ask('release', 'view', 'plans-' + commit, '--json', 'createdAt,publishedAt,assets'))
+    except (RuntimeError, ValueError):
+        return None
+    archive = set_name + '.tar.xz'
+    for asset in data.get('assets') or ():
+        if asset.get('name') == archive:
+            ts = asset.get('updatedAt') or asset.get('createdAt') or asset.get('updated_at') or asset.get('created_at')
+            if ts:
+                return parse_iso_time(ts)
+    ts = data.get('publishedAt') or data.get('createdAt') or data.get('published_at') or data.get('created_at')
+    return parse_iso_time(ts) if ts else None
+
+
+def yield_decision(active, last_main_at=None, now=None, max_age=YIELD_MAX_AGE):
+    """Return (should_yield, message) for a scheduled plans.yml run.
+
+    Yields to active machines.yml landings and non-schedule plans.yml runs unless no non-v3 set exists yet
+    or the newest published non-v3 set is at least max_age (6 h) old.
+    """
     blockers = ['%s #%s (%s)' % (wf, rid, title) for wf, title, ev, rid in active
                 if wf == 'machines.yml' or (wf == 'plans.yml' and ev != 'schedule')]
-    return ('yielding scheduled run to active: ' + ', '.join(blockers)) if blockers else None
+    if not blockers:
+        return False, None
+    if last_main_at is None:
+        return False, 'not yielding to active (%s): no prior non-v3 set published' % ', '.join(blockers)
+    age = (time.time() if now is None else now) - last_main_at
+    if age >= max_age:
+        return False, ('not yielding to active (%s): newest non-v3 set is %.1f h old (cap %.1f h)'
+                       % (', '.join(blockers), age / 3600.0, max_age / 3600.0))
+    return True, ('yielding scheduled run to active: %s (newest non-v3 set %.1f h old, cap %.1f h)'
+                  % (', '.join(blockers), age / 3600.0, max_age / 3600.0))
+
+
+def yield_reason(active, last_main_at=None, now=None, max_age=YIELD_MAX_AGE):
+    """Reason string if scheduled run should yield, else None."""
+    do_yield, msg = yield_decision(active, last_main_at=last_main_at, now=now, max_age=max_age)
+    return msg if do_yield else None
 
 
 def running_now():
@@ -145,11 +206,14 @@ def wait(kits, sha, dry, everything, ask_jobs, ask_artifacts, put, sleep=time.sl
 
 def main(args):
     if args[:1] == ['yield'] and len(args) == 1:
-        why = yield_reason(active_runs())
-        if why:
-            print(why)
-            return 10
-        return 0
+        active = active_runs()
+        last_ts = newest_non_v3_timestamp() if any(
+            wf == 'machines.yml' or (wf == 'plans.yml' and ev != 'schedule')
+            for wf, _, ev, _ in active) else None
+        do_yield, msg = yield_decision(active, last_main_at=last_ts)
+        if msg:
+            print(msg)
+        return 10 if do_yield else 0
     if args[:1] == ['slots'] and args[1:2] in (['landing'], ['group'], ['main']) and len(args) <= 3:
         print('%d\t%s' % slots(args[1], running_now(), args[2] if len(args) == 3 else ''))
         return 0
