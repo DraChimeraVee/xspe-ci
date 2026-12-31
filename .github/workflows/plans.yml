@@ -34,7 +34,7 @@ on:
         description: 'names as in plan-machines.txt; empty: all of them'
         default: ''
       cpus:
-        description: 'the processors (XSPE_CPU_MODEL), a json array; empty: ["x86-64-v3"] with a base, else all four'
+        description: 'the processors (XSPE_CPU_MODEL), a json array; empty: ["x86-64-v3"] with a base, else x86-64-v3/v4, znver4/5, armv8.2-a'
         default: ''
       parallel:
         description: 'kits at once, at most; empty or 0: 14 with a base, else what is free (plan-watch.py)'
@@ -80,7 +80,7 @@ jobs:
           REF: ${{ inputs.main && 'main' || inputs.sha || (github.event_name == 'pull_request' && 'main') || 'main' }}
           MACHINES: ${{ inputs.machines || (github.event_name == 'pull_request' && 'sms jaguar') || '' }}
           BASE: ${{ inputs.base }}
-          CPUS: ${{ inputs.cpus || ((inputs.base || github.event_name == 'pull_request') && '["x86-64-v3"]') || '["x86-64-v3","x86-64-v4","znver4","znver5"]' }}
+          CPUS: ${{ inputs.cpus || ((inputs.base || github.event_name == 'pull_request') && '["x86-64-v3"]') || '["x86-64-v3","x86-64-v4","znver4","znver5","armv8.2-a"]' }}
           MAIN: ${{ github.event_name == 'schedule' || inputs.main }}
           PARALLEL: ${{ inputs.parallel }}
           GH_TOKEN: ${{ github.token }}
@@ -134,7 +134,7 @@ jobs:
 
   ctil:  # built once when missing; also warms weekly kit-apt .deb cache so kit jobs skip apt-get network latency
     needs: what
-    if: needs.what.outputs.matrix_v3 != '' || needs.what.outputs.matrix_rest != ''
+    if: needs.what.outputs.matrix_v3 != '' || contains(needs.what.outputs.matrix_rest, '"x86-64') || contains(needs.what.outputs.matrix_rest, '"znver')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -147,6 +147,41 @@ jobs:
           key: kit-apt1-ubuntu2404-clang18-${{ steps.apt-key.outputs.week }}
           restore-keys: kit-apt1-ubuntu2404-clang18-
       - name: Warm kit-apt .deb cache
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: |
+          pkgs=()
+          for p in clang-18 llvm-18 lld-18 ninja-build libvulkan-dev; do
+            dpkg -s "$p" > /dev/null 2>&1 || pkgs+=("$p")
+          done
+          if [ ${#pkgs[@]} -gt 0 ]; then
+            debs="$HOME/kit-apt/debs"
+            mkdir -p "$debs/partial"
+            sudo apt-get update -qq &&
+              sudo apt-get install -y -qq --no-install-recommends --download-only -o "Dir::Cache::archives=$debs" "${pkgs[@]}"
+            sudo chown -R "$(id -u):$(id -g)" "$HOME/kit-apt" || true
+            rm -rf "$debs/partial" "$debs/lock"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/ctil
+
+  ctil-arm64:  # built once for armv8.2-a main/schedule runs on native ARM64; never blocks landings
+    needs: what
+    if: contains(needs.what.outputs.matrix_rest, '"arm')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - id: apt-key
+        run: echo "week=$(date -u +%Gw%V)" >> "$GITHUB_OUTPUT"
+      - id: apt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/kit-apt
+          key: kit-apt1-arm64-ubuntu2404-clang18-${{ steps.apt-key.outputs.week }}
+          restore-keys: kit-apt1-arm64-ubuntu2404-clang18-
+      - name: Warm kit-apt .deb cache (arm64)
         if: steps.apt-cache.outputs.cache-hit != 'true'
         run: |
           pkgs=()
@@ -209,9 +244,9 @@ jobs:
           [ "$KIT_V3" = success ] || { echo "x86-64-v3 kits: $KIT_V3"; exit 1; }
           echo "x86-64-v3: every kit searched, checked, and published" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  kit-rest:  # remaining processors after x86-64-v3; skipped completely when only x86-64-v3 was requested
-    needs: [what, ctil, kit-v3]
-    if: ${{ !cancelled() && needs.what.result == 'success' && needs.ctil.result == 'success' && (needs.kit-v3.result == 'success' || needs.kit-v3.result == 'failure' || needs.kit-v3.result == 'skipped') && needs.what.outputs.matrix_rest != '' }}
+  kit-rest:  # remaining processors after x86-64-v3 (incl. armv8.2-a on main); skipped completely when only x86-64-v3 was requested
+    needs: [what, ctil, ctil-arm64, kit-v3]
+    if: ${{ !cancelled() && needs.what.result == 'success' && (needs.ctil.result == 'success' || needs.ctil.result == 'skipped') && (needs.ctil-arm64.result == 'success' || needs.ctil-arm64.result == 'skipped') && (needs.kit-v3.result == 'success' || needs.kit-v3.result == 'failure' || needs.kit-v3.result == 'skipped') && needs.what.outputs.matrix_rest != '' }}
     name: "${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.cpu }}"
     permissions:
       contents: write

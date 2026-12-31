@@ -47,7 +47,7 @@ jobs:
   # ---- single-pair path (default when pair1 is empty) ----
   search:
     if: ${{ inputs.pair1 == '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 350
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}" }
     outputs:
@@ -92,8 +92,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - if: steps.main.outputs.old != '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -154,7 +154,7 @@ jobs:
   check:
     needs: search
     if: ${{ inputs.pair1 == '' && needs.search.outputs.set != '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 120
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}" }
     steps:
@@ -173,8 +173,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - name: The plans from the set
         run: |
           [ -n "$(ls tried/set/*.tar.xz 2> /dev/null)" ] || { echo "no set to check"; [ ! -d tried/set ] || mv tried/set checked; exit 0; }
@@ -221,7 +221,7 @@ jobs:
   search-a:
     if: ${{ inputs.pair1 != '' && inputs.pair2 != '' }}
     name: "search (${{ inputs.pair1 }})"
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 350
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}", PLAN_PAIR: "${{ inputs.pair1 }}" }
     outputs:
@@ -266,8 +266,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - if: steps.main.outputs.old != '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -301,7 +301,7 @@ jobs:
     needs: search-a
     if: ${{ inputs.pair1 != '' && inputs.pair2 != '' && needs.search-a.outputs.set != '' }}
     name: "check (${{ inputs.pair1 }})"
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 120
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}", PLAN_PAIR: "${{ inputs.pair1 }}" }
     steps:
@@ -316,8 +316,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - name: The plans from the set
         run: |
           KIT_APT_CACHE="$HOME/kit-apt" bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/tried/plan-set" || exit
@@ -331,7 +331,7 @@ jobs:
   search-b:
     if: ${{ inputs.pair1 != '' && inputs.pair2 != '' }}
     name: "search (${{ inputs.pair2 }})"
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 350
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}", PLAN_PAIR: "${{ inputs.pair2 }}" }
     outputs:
@@ -376,8 +376,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - if: steps.main.outputs.old != '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -411,7 +411,7 @@ jobs:
     needs: search-b
     if: ${{ inputs.pair1 != '' && inputs.pair2 != '' && needs.search-b.outputs.set != '' }}
     name: "check (${{ inputs.pair2 }})"
-    runs-on: ubuntu-24.04
+    runs-on: ${{ startsWith(inputs.cpu, 'arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 120
     env: { MACHINE: "${{ inputs.machine }}", MODE: "${{ inputs.mode }}", CPU: "${{ inputs.cpu }}", PLAN_PAIR: "${{ inputs.pair2 }}" }
     steps:
@@ -426,8 +426,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/kit-apt
-          key: kit-apt1-ubuntu2404-clang18-
-          restore-keys: kit-apt1-ubuntu2404-clang18-
+          key: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
+          restore-keys: kit-apt1-${{ startsWith(inputs.cpu, 'arm') && 'arm64-' || '' }}ubuntu2404-clang18-
       - name: The plans from the set
         run: |
           KIT_APT_CACHE="$HOME/kit-apt" bash .ci/kit-plans.sh "$MACHINE" "$MODE" "$CPU" -DXSPE_PLAN_SET="$PWD/tried/plan-set" || exit

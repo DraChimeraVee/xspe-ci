@@ -21,16 +21,23 @@ for raw in open(os.path.join(here, 'plan-machines.txt')):
     if len(cols) == 3:
         pairs_of[name] = (cols[1], cols[2])
 
+A64_CATALOG = {'ps3:hle', 'ps3:mle', 'n64', 'gc', 'wii', 'wiiu', 'x360', 'nx'}
+explicit_machines = bool(sys.argv[1].split())
 names = sys.argv[1].split() or catalog
 cpus = json.loads(sys.argv[2])
-bad = [x for x in names if not re.fullmatch(r'[a-z0-9]+(:[a-z]+)?', x)] + [c for c in cpus if not re.fullmatch(r'[a-z0-9-]+', c)]
+bad = [x for x in names if not re.fullmatch(r'[a-z0-9]+(:[a-z]+)?', x)] + [c for c in cpus if not re.fullmatch(r'[a-z0-9.-]+', c)]
 if bad:
     sys.exit('plan-matrix.py: no machine or processor: %s' % ' '.join(bad))
 jobs = []
 for n in names:
-    p1, p2 = pairs_of.get(n, ('', ''))
     machine, _, mode = n.partition(':')
     for c in cpus:
+        if c.startswith('arm'):
+            if not explicit_machines and n not in A64_CATALOG:
+                continue
+            p1, p2 = ('ppca64', 'spua64') if n.startswith('ps3:') else ('', '')
+        else:
+            p1, p2 = pairs_of.get(n, ('', ''))
         jobs.append({'machine': machine, 'mode': mode, 'cpu': c, 'pair1': p1, 'pair2': p2})
 if not 0 < len(jobs) <= 256:
     sys.exit('plan-matrix.py: %d jobs, and GitHub takes 1 to 256 in a matrix' % len(jobs))
