@@ -83,9 +83,10 @@ printf '%s\n' "${plans[@]}" > plan-targets-all
 
 if [ -n "${PLAN_PAIR:-}" ]; then
   # Filter the bulk manifest to keep host tiles + the requested pair alone so multi-pair kits run pairs in parallel.
-  python3 - build/gen/kit-plans.bulk "$PLAN_PAIR" <<'PY' || exit 1
+  # Record plan-targets-all and plan-targets-built from kit-plans.bulk (excluding hosthw/texdec targets outside the kit plan set).
+  python3 - build/gen/kit-plans.bulk "$PLAN_PAIR" plan-targets-all plan-targets-built <<'PY' || exit 1
 import os, re, sys
-bulk_path, want = sys.argv[1], sys.argv[2]
+bulk_path, want, all_out, built_out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 if not os.path.isfile(bulk_path):
   sys.exit('kit-plans.sh: %s not found for PLAN_PAIR=%s' % (bulk_path, want))
 lines = open(bulk_path).read().splitlines()
@@ -99,30 +100,46 @@ for ln in lines:
     cur = []
 if cur:
   sys.exit('kit-plans.sh: unterminated section in %s' % bulk_path)
-kept, found_want, found_pairs = [], False, []
+kept, found_want, found_pairs, all_targets, built_targets = [], False, [], [], []
 pair_re = re.compile(r'/gen/([a-z0-9_]+)pl[0-9]*\.lisp$')
+plan_re = re.compile(r'/gen/((?:[a-z0-9_]*pl[0-9]*|x86tiles)\.lisp)$')
 for sec in sections:
   if not sec[0].startswith('OUT|'):
     sys.exit('kit-plans.sh: malformed section start %r in %s' % (sec[0], bulk_path))
   out = sec[0][4:]
+  pm = plan_re.search(out)
+  rel = ('gen/' + pm.group(1)) if pm else None
+  if rel:
+    all_targets.append(rel)
   m = pair_re.search(out)
   if m:
     found_pairs.append(m.group(1))
     if m.group(1) == want:
       kept.append(sec)
       found_want = True
+      if rel:
+        built_targets.append(rel)
   elif out.endswith('/gen/x86tiles.lisp'):
     kept.append(sec)
+    if rel:
+      built_targets.append(rel)
 if not found_want:
   sys.exit('kit-plans.sh: PLAN_PAIR=%s not found in %s (have pairs: %s)' % (want, bulk_path, ', '.join(sorted(set(found_pairs)))))
 with open(bulk_path, 'w') as fp:
   for sec in kept:
     fp.write('\n'.join(sec) + '\n')
+with open(all_out, 'w') as fp:
+  for t in sorted(set(all_targets)):
+    fp.write(t + '\n')
+with open(built_out, 'w') as fp:
+  for t in sorted(set(built_targets)):
+    fp.write(t + '\n')
 PY
   mapfile -t plans < <(printf '%s\n' "${plans[@]}" | grep -E "^gen/(x86tiles|${PLAN_PAIR}pl[0-9]*)\.lisp$")
   [ ${#plans[@]} -gt 0 ] || { echo "PLAN_PAIR=$PLAN_PAIR matched no plan target"; exit 1; }
+else
+  printf '%s\n' "${plans[@]}" > plan-targets-built
 fi
-printf '%s\n' "${plans[@]}" > plan-targets-built
 
 echo "${plans[@]}"; t=$SECONDS
 ninja -C build -j 1 "${plans[@]}" 2>&1 | grep -v '^\[' | tail -60 | tee plans.log || exit 1
