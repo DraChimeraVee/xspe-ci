@@ -564,12 +564,21 @@ WORKLOADS = [
 
 
 def parse_kit_output(text):
-    out = {'mode_line': '', 'pc': None, 'el': None, 'wait': None, 'insns': None, 'x30': None, 'rec_lines': []}
+    out = {
+        'mode_line': '',
+        'pc': None,
+        'el': None,
+        'wait': None,
+        'insns': None,
+        'block_insns': None,
+        'x30': None,
+        'rec_lines': [],
+    }
     for line in text.splitlines():
         if line.startswith('run: machine '):
             out['mode_line'] = line.strip()
         m = re.search(
-            r'nx ccplex: core 0 pc ([0-9a-fA-F]+) EL(\d+) wait (\d+) [^,]+, (\d+) instructions, x30 ([0-9a-fA-F]+)',
+            r'nx ccplex: core 0 pc ([0-9a-fA-F]+) EL(\d+) wait (\d+) \([^)]+\), (\d+) instructions, x30 ([0-9a-fA-F]+)',
             line,
         )
         if m:
@@ -578,7 +587,10 @@ def parse_kit_output(text):
             out['wait'] = int(m.group(3))
             out['insns'] = int(m.group(4))
             out['x30'] = m.group(5).lower()
-        if line.startswith('rec:'):
+        mb = re.search(r'run: instructions in blocks (\d+)', line)
+        if mb:
+            out['block_insns'] = int(mb.group(1))
+        if line.startswith(('rec:', 'run: blocks ', 'run: instructions in blocks ', 'run: most interpreted:')):
             out['rec_lines'].append(line.strip())
     return out
 
@@ -659,13 +671,15 @@ def main():
 
             rec_med = statistics.median(r['seconds'] for r in rec_runs)
             int_med = statistics.median(r['seconds'] for r in int_runs)
-            rec_mips = (r0['insns'] / 1e6) / rec_med
-            int_mips = (i0['insns'] / 1e6) / int_med
+            active_insns = r0['block_insns'] or r0['insns']
+            rec_mips = (active_insns / 1e6) / rec_med
+            int_mips = (active_insns / 1e6) / int_med
             speedup = int_med / rec_med if rec_med > 0 else 0.0
             entry = {
                 'workload': name,
-                'a57_insns_rec': r0['insns'],
-                'a57_insns_interp': i0['insns'],
+                'a57_insns_active': active_insns,
+                'a57_insns_total_rec': r0['insns'],
+                'a57_insns_total_interp': i0['insns'],
                 'x30_checksum': r0['x30'],
                 'pc': r0['pc'],
                 'parity': 'EXACT',
@@ -682,7 +696,7 @@ def main():
             }
             results.append(entry)
             print(
-                f"{name:16s}  insns={r0['insns']:>10,d}  x30={r0['x30']} (EXACT)  "
+                f"{name:16s}  insns={active_insns:>10,d}  x30={r0['x30']} (EXACT)  "
                 f"rec={rec_med:.3f}s ({rec_mips:.2f} M/s)  interp={int_med:.3f}s ({int_mips:.2f} M/s)  "
                 f"speedup={speedup:.2f}x",
                 flush=True,
@@ -707,7 +721,7 @@ def main():
     ]
     for e in results:
         lines.append(
-            f"| `{e['workload']}` | {e['a57_insns_rec']:,} | `{e['x30_checksum']}` | {e['parity']} | "
+            f"| `{e['workload']}` | {e['a57_insns_active']:,} | `{e['x30_checksum']}` | {e['parity']} | "
             f"{e['recompiled_median_s']:.4f} | {e['recompiled_mips']:.2f} | "
             f"{e['interp_median_s']:.4f} | {e['interp_mips']:.2f} | **{e['speedup']:.2f}x** |"
         )
