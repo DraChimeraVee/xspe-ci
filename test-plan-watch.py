@@ -42,6 +42,17 @@ class Slots(unittest.TestCase):
         self.assertEqual(pw.slots('main', [], '7'), (7, 'as asked'))
         self.assertIn('6 kept for landings', pw.slots('group', [])[1])
 
+    def test_scheduled_yield(self):
+        self.assertIsNone(pw.yield_reason([]))
+        self.assertIsNone(pw.yield_reason([('plans.yml', 'plans: main (schedule)', 'schedule', 10)]))
+        self.assertIsNone(pw.yield_reason([('tests.yml', 'tests at abc', 'workflow_dispatch', 11)]))
+        why_m = pw.yield_reason([('machines.yml', 'machines: main (land 1)', 'workflow_dispatch', 12)])
+        self.assertIn('machines.yml #12', why_m)
+        why_p = pw.yield_reason([('plans.yml', 'plans: ps2 (workflow_dispatch)', 'workflow_dispatch', 13)])
+        self.assertIn('plans.yml #13', why_p)
+        why_pr = pw.yield_reason([('plans.yml', 'plans: all (pull_request)', 'pull_request', 14)])
+        self.assertIn('plans.yml #14', why_pr)
+
 
 class Wait(unittest.TestCase):
     kits = [kit('sms'), kit('ps3', mode='hle')]

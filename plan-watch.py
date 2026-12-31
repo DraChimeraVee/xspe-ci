@@ -50,6 +50,24 @@ def slots(kind, running, asked=''):
     return min(high, max(low, free)), why
 
 
+def active_runs():
+    repo, me = os.environ['GH_REPO'], os.environ.get('GITHUB_RUN_ID')
+    got = []
+    for status in ('in_progress', 'queued'):
+        for r in rows('repos/%s/actions/runs?status=%s&per_page=100' % (repo, status), 'workflow_runs'):
+            if str(r['id']) == me:
+                continue
+            got.append((os.path.basename(r['path'].split('@')[0]), r['display_title'], r.get('event', ''), r['id']))
+    return got
+
+
+def yield_reason(active):
+    """Reason for a scheduled plans.yml run to yield, or None. Yields to active machines.yml landings and non-schedule plans.yml runs."""
+    blockers = ['%s #%s (%s)' % (wf, rid, title) for wf, title, ev, rid in active
+                if wf == 'machines.yml' or (wf == 'plans.yml' and ev != 'schedule')]
+    return ('yielding scheduled run to active: ' + ', '.join(blockers)) if blockers else None
+
+
 def running_now():
     repo, me = os.environ['GH_REPO'], os.environ.get('GITHUB_RUN_ID')
     got = []
@@ -126,6 +144,12 @@ def wait(kits, sha, dry, everything, ask_jobs, ask_artifacts, put, sleep=time.sl
 
 
 def main(args):
+    if args[:1] == ['yield'] and len(args) == 1:
+        why = yield_reason(active_runs())
+        if why:
+            print(why)
+            return 10
+        return 0
     if args[:1] == ['slots'] and args[1:2] in (['landing'], ['group'], ['main']) and len(args) <= 3:
         print('%d\t%s' % slots(args[1], running_now(), args[2] if len(args) == 3 else ''))
         return 0

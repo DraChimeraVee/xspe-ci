@@ -86,6 +86,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if [ "${{ github.event_name }}" = schedule ]; then
+            yr=0; ywhy=$(python3 plan-watch.py yield) || yr=$?
+            if [ "$yr" = 10 ]; then
+              echo "$ywhy" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           x=https://github.com/scarletnx/xspe.git
           [[ "$REF" =~ ^[0-9a-f]{40}$ ]] && sha=$REF || sha=$(git ls-remote "$x" "refs/heads/$REF" | cut -f1)
           [ -n "$sha" ] || { echo "scarletnx/xspe has no $REF"; exit 1; }
