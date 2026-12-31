@@ -14,7 +14,8 @@ x360
 gba
 nds
 ctr
-nx a64x86 a32x86
+nx:mle a64x86 a32x86
+nx:lle a64x86 a32x86
 md
 neogeo
 saturn
