@@ -46,9 +46,17 @@ if [ ${#pkgs[@]} -gt 0 ]; then
   fi
 fi
 
+case "$(uname -m)" in
+  aarch64|arm64) native_cflags="-march=armv8.2-a;-mtune=generic" ;;
+  *) native_cflags="-march=x86-64-v3;-mtune=generic" ;;
+esac
+extra_cpu_args=()
+if [ "$cpu" = "armv8.2-a" ]; then
+  extra_cpu_args+=("-DXSPE_A64_FEATURES=crc32;lse;rdm;fp16")
+fi
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 -DXSPE_MACHINE="$machine" -DXSPE_CPU_MODEL="$cpu" \
-  -DXSPE_VK_LIMITS=spec -DXSPE_WITH_SDL3=OFF "-DXSPE_NATIVE_CFLAGS=-march=x86-64-v3;-mtune=generic" -DXSPE_CTIL_GPU_BACKENDS=none \
-  -DXSPE_CTIL_WORKERS="$(nproc)" -DXSPE_SEARCH_CACHE="$PWD/kept" -DXSPE_CTIL_CACHE=OFF -DXSPE_PLAN_SET=OFF "$@" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+  -DXSPE_VK_LIMITS=spec -DXSPE_WITH_SDL3=OFF "-DXSPE_NATIVE_CFLAGS=${native_cflags}" -DXSPE_CTIL_GPU_BACKENDS=none \
+  -DXSPE_CTIL_WORKERS="$(nproc)" -DXSPE_SEARCH_CACHE="$PWD/kept" -DXSPE_CTIL_CACHE=OFF -DXSPE_PLAN_SET=OFF "${extra_cpu_args[@]}" "$@" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
 grep -i 'plan set' configure.log
 if [ -x ctil-bin/ctil ]; then
   # Reuse cached ctil binary without rebuilding ctil1/2/3/4, while keeping build/tools/ctil/ctilid.h rules intact for plan-reads.py.
@@ -77,7 +85,7 @@ fi
 # Capture the full kit read list before optional per-pair bulk filtering so reads.tsv is identical to an unsplit run.
 python3 "$(dirname "$0")/plan-reads.py" list build > plan-reads || { cat plan-reads; exit 1; }
 
-mapfile -t plans < <(ninja -C build -t targets all | sed -nE 's#^(gen/([a-z0-9_]*pl[0-9]*|x86tiles)\.lisp): .*#\1#p' | sort -u)
+mapfile -t plans < <(ninja -C build -t targets all | sed -nE 's#^(gen/([a-z0-9_]*pl[0-9]*|[a-z0-9_]*tiles)\.lisp): .*#\1#p' | sort -u)
 [ ${#plans[@]} -gt 0 ] || { echo "no plan file in this build"; exit 1; }
 printf '%s\n' "${plans[@]}" > plan-targets-all
 
@@ -102,7 +110,7 @@ if cur:
   sys.exit('kit-plans.sh: unterminated section in %s' % bulk_path)
 kept, found_want, found_pairs, all_targets, built_targets = [], False, [], [], []
 pair_re = re.compile(r'/gen/([a-z0-9_]+)pl[0-9]*\.lisp$')
-plan_re = re.compile(r'/gen/((?:[a-z0-9_]*pl[0-9]*|x86tiles)\.lisp)$')
+plan_re = re.compile(r'/gen/((?:[a-z0-9_]*pl[0-9]*|[a-z0-9_]*tiles)\.lisp)$')
 for sec in sections:
   if not sec[0].startswith('OUT|'):
     sys.exit('kit-plans.sh: malformed section start %r in %s' % (sec[0], bulk_path))
@@ -119,7 +127,7 @@ for sec in sections:
       found_want = True
       if rel:
         built_targets.append(rel)
-  elif out.endswith('/gen/x86tiles.lisp'):
+  elif out.endswith('tiles.lisp'):
     kept.append(sec)
     if rel:
       built_targets.append(rel)
@@ -135,7 +143,7 @@ with open(built_out, 'w') as fp:
   for t in sorted(set(built_targets)):
     fp.write(t + '\n')
 PY
-  mapfile -t plans < <(printf '%s\n' "${plans[@]}" | grep -E "^gen/(x86tiles|${PLAN_PAIR}pl[0-9]*)\.lisp$")
+  mapfile -t plans < <(printf '%s\n' "${plans[@]}" | grep -E "^gen/([a-z0-9_]*tiles|${PLAN_PAIR}pl[0-9]*)\.lisp$")
   [ ${#plans[@]} -gt 0 ] || { echo "PLAN_PAIR=$PLAN_PAIR matched no plan target"; exit 1; }
 else
   printf '%s\n' "${plans[@]}" > plan-targets-built
