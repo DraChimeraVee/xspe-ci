@@ -43,9 +43,9 @@ def slots(kind, running, asked=''):
     of_main = [n for w, t, n in running if for_main(w, t)]  # one of them runs at a time (plans.yml's concurrency), the others wait
     mains = max(MAIN, sum(of_main)) if of_main else 0
     other = sum(n for w, t, n in running if w != 'machines.yml' and not for_main(w, t))
-    free = ACCOUNT - max(LANDINGS, landings) - mains - other - 1
+    free = ACCOUNT - max(LANDINGS, landings) - mains - other
     low, high = (1, MAIN) if kind == 'main' else (MOST, MOST) if kind == 'landing' else (MAIN, MOST)
-    why = '%d machines, %d kept for landings (%d in use), %d of plans runs for main, %d of other runs, 1 watching: %d free; %s takes %d to %d' % (
+    why = '%d machines, %d kept for landings (%d in use), %d of plans runs for main, %d of other runs: %d free; %s takes %d to %d' % (
         ACCOUNT, LANDINGS, landings, mains, other, free, {'main': 'main', 'landing': 'a landing'}.get(kind, 'a run by hand'), low, high)
     return min(high, max(low, free)), why
 

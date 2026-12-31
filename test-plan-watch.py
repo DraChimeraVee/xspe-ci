@@ -29,16 +29,16 @@ def job(name, part, conclusion='success'):
 class Slots(unittest.TestCase):
     def test_what_is_free(self):
         main = ('plans.yml', 'plans: main (schedule)', 1)
-        self.assertEqual(pw.slots('group', [])[0], 13)  # 20 - 6 for landings - 1 watching
-        self.assertEqual(pw.slots('group', [main])[0], 9)  # main counts 4, whatever it has this moment
-        self.assertEqual(pw.slots('group', [main, ('plans.yml', 'plans: main (schedule)', 0)])[0], 9)  # the second one waits
-        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 13)  # they are in the 6
-        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 10)
+        self.assertEqual(pw.slots('group', [])[0], 14)  # 20 - 6 for landings (no polling watcher)
+        self.assertEqual(pw.slots('group', [main])[0], 10)  # main counts 4, whatever it has this moment
+        self.assertEqual(pw.slots('group', [main, ('plans.yml', 'plans: main (schedule)', 0)])[0], 10)  # the second one waits
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 6)])[0], 14)  # they are in the 6
+        self.assertEqual(pw.slots('group', [('machines.yml', 'x', 9)])[0], 11)
         self.assertEqual(pw.slots('group', [('plans.yml', 'plans: group (x)', 12)])[0], 4)  # never under 4
         self.assertEqual(pw.slots('landing', [])[0], 14)  # the number holds for the whole run, so not what is free as it begins
         self.assertEqual(pw.slots('landing', [('tests.yml', 'tests at x', 20)])[0], 14)
         self.assertEqual(pw.slots('main', [])[0], 4)
-        self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 12)])[0], 1)
+        self.assertEqual(pw.slots('main', [('tests.yml', 'tests at x', 13)])[0], 1)
         self.assertEqual(pw.slots('main', [], '7'), (7, 'as asked'))
         self.assertIn('6 kept for landings', pw.slots('group', [])[1])
 
@@ -117,8 +117,14 @@ class Order(unittest.TestCase):
             fp.write('sms-native-x86-64-v3\t10\nps2-x-x86-64-v3\t900\nsms-native-znver5\t20\nps2-x-znver5\t950\n')
         out = subprocess.run([sys.executable, os.path.join(HERE, 'plan-matrix.py'), 'sms ps2', '["znver5","x86-64-v3"]', d + '/seconds.tsv'],
                              check=True, capture_output=True, text=True).stdout
-        got = [(j['machine'], j['cpu']) for j in json.loads(out)['include']]
-        self.assertEqual(got, [('ps2', 'x86-64-v3'), ('sms', 'x86-64-v3'), ('ps2', 'znver5'), ('sms', 'znver5')])
+        items = json.loads(out)['include']
+        got = [(j['machine'], j['cpu'], j['pair1'], j['pair2']) for j in items]
+        self.assertEqual(got, [
+            ('ps2', 'x86-64-v3', 'mipsx86', 'vux86'),
+            ('sms', 'x86-64-v3', '', ''),
+            ('ps2', 'znver5', 'mipsx86', 'vux86'),
+            ('sms', 'znver5', '', ''),
+        ])
 
 
 class Reach(unittest.TestCase):

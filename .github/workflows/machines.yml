@@ -2,11 +2,10 @@
 # Does every machine of scarletnx/xspe still load and lower? main with the given pull requests merged into it, in their order, checked by
 # xspe's own tools/ci/check-machines.py. Started by hand or by tools/land.sh; nothing is pushed, no secret is used, no game, firmware or
 # key is needed. Read: the run's conclusion, and the summary (which PR conflicts, which machine fails).
-# Five jobs side by side: the tree's list of cards and platforms (plain), its recompilers (rec), and every machine in every mode, as the machines
-# themselves name them (modes, in three parts, the largest machines dealt out first). They share nothing but ctil. The run
-# passes when all do. A tree whose check-machines.py has no --which, or a run with cases named, has it all in the first; one that does not know
-# the modes yet leaves theirs empty, and says so.
-# The first also lets xspe's menu read the tree (menu-reads.sh); a line of it that says "not by the tree" is about the runner.
+# Seven check jobs side by side: the fast gate — the tree's list of cards and platforms (plain) and its recompilers + menu-reads.sh (rec) —
+# plus every machine in every mode across five balanced shards (modes-1of5..5of5). They share ctil and ctil/search caches. The run passes
+# when all do. With plans=true (for a public commit in base/main with prs empty), plans.yml is dispatched as soon as the fast gate (ctil+plain+rec)
+# is green, in parallel with modes-*, and is automatically cancelled via gh run cancel if any modes-* shard fails.
 name: machines
 run-name: "machines: ${{ inputs.prs || 'main' }} (${{ inputs.tag }})"
 
@@ -25,36 +24,65 @@ on:
       tag:
         description: 'a word that the caller finds this run by'
         default: 'by hand'
+      plans:
+        description: 'dispatch plans.yml as soon as the fast gate (ctil+plain+rec) passes, cancelling it if any modes-* job fails'
+        type: boolean
+        default: false
+      plans_base:
+        description: 'base commit for plans.yml when plans=true (empty: no base filter)'
+        default: ''
+      plans_cpus:
+        description: 'optional cpus JSON array for plans.yml when plans=true'
+        default: ''
+      plans_machines:
+        description: 'optional machines list for plans.yml when plans=true'
+        default: ''
+      plans_publish:
+        description: 'publish input for plans.yml when plans=true'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  # Build/restore ctil once before fanning out so a ctil cache miss does not rebuild ctil 5x in parallel
+  # Build/restore ctil once before fanning out so a ctil cache miss does not rebuild ctil 7x in parallel
   # (name starts with "machines" so land.sh's GraphQL checkRun filter tracks queue/failure state cleanly)
   ctil:
     name: machines (ctil)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.sum.outputs.sha }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarletnx/xspe
           ref: main
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.prs != '' && 0 || 1 }}
           filter: "blob:none"
           persist-credentials: false
 
       - name: The sum
+        id: sum
         env:
           PRS: ${{ inputs.prs }}
           BASE: ${{ inputs.base }}
+          PLANS: ${{ inputs.plans }}
         run: |
           case "$PRS$BASE" in *[!0-9a-f\ ]*) echo "prs or base holds something else than numbers" >> "$GITHUB_STEP_SUMMARY"; exit 2;; esac
+          if [ "$PLANS" = true ] && [ -n "$PRS" ]; then
+            echo "plans=true requires a public commit in base (or main) with prs empty" >> "$GITHUB_STEP_SUMMARY"
+            exit 2
+          fi
           git config user.name xspe-ci && git config user.email xspe-ci@localhost
-          [ -z "$BASE" ] || git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q origin "$BASE"
-          [ -z "$BASE" ] || git checkout -q --detach "$BASE"
+          if [ -n "$BASE" ]; then
+            git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q --depth 1 origin "$BASE"
+            git checkout -q --detach "$BASE"
+          fi
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "main $(git rev-parse --short=9 HEAD)" >> "$GITHUB_STEP_SUMMARY"
           for p in $PRS; do
             git fetch -q origin "pull/$p/head"; h=$(git rev-parse --short=9 FETCH_HEAD)
@@ -68,34 +96,36 @@ jobs:
           persist-credentials: false
       - uses: ./.ci/.github/actions/ctil
 
-  machines:
+  # Fast gate: plain (check-reads + 31 plain cases) and rec (14 rec pairs + menu-reads.sh) finish in ~2.5-3.2 min
+  machines-fast:
     needs: ctil
+    name: "machines (${{ matrix.half }})"
     strategy:
-      fail-fast: false  # each job says all that fails in it
+      fail-fast: false
       matrix:
-        half: ${{ fromJSON(inputs.cases != '' && '["plain"]' || '["plain","rec","modes-1of3","modes-2of3","modes-3of3"]') }}
+        half: ${{ fromJSON(inputs.cases != '' && '["plain"]' || '["plain","rec"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarletnx/xspe
           ref: main
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.prs != '' && 0 || 1 }}
           filter: "blob:none"
           persist-credentials: false
 
       - name: The sum
         env:
           PRS: ${{ inputs.prs }}
-          BASE: ${{ inputs.base }}
+          BASE: ${{ inputs.prs == '' && (inputs.base || needs.ctil.outputs.sha) || inputs.base }}
         run: |
           case "$PRS$BASE" in *[!0-9a-f\ ]*) echo "prs or base holds something else than numbers" >> "$GITHUB_STEP_SUMMARY"; exit 2;; esac
           git config user.name xspe-ci && git config user.email xspe-ci@localhost
-          # a commit that no branch holds (land.sh's own sum of the rebased pull requests, refs/land/...) is fetched by its name
-          [ -z "$BASE" ] || git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q origin "$BASE"
-          [ -z "$BASE" ] || git checkout -q --detach "$BASE"
+          if [ -n "$BASE" ]; then
+            git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q --depth 1 origin "$BASE"
+            git checkout -q --detach "$BASE"
+          fi
           echo "main $(git rev-parse --short=9 HEAD)" >> "$GITHUB_STEP_SUMMARY"
           for p in $PRS; do
             git fetch -q origin "pull/$p/head"; h=$(git rev-parse --short=9 FETCH_HEAD)
@@ -110,19 +140,12 @@ jobs:
           CASES: ${{ inputs.cases }}
         run: |
           which=; ! grep -q -- "'--which'" tools/ci/check-machines.py || which=1
-          modes=; ! grep -q -- "'modes'" tools/ci/check-machines.py || modes=1
-          if [ "${HALF%-*}" = modes ]; then
-            n=${HALF#modes-}
-            if [ -n "$modes" ] && [ -z "$CASES" ]; then run=1 args="--which modes --part ${n%of*}/${n#*of}"
-            elif [ -n "$CASES" ]; then run= args=; echo "$HALF: nothing, the first job has the cases named" >> "$GITHUB_STEP_SUMMARY"
-            else run= args=; echo "$HALF: nothing, this tree's check-machines.py does not know the modes" >> "$GITHUB_STEP_SUMMARY"; fi
-          elif [ "$HALF" = plain ]; then run=1; [ -n "$which" ] && [ -z "$CASES" ] && args="--which plain" || args=$CASES
+          sc=; ! grep -q -- "'--search-cache'" tools/ci/check-machines.py || sc=1
+          if [ "$HALF" = plain ]; then run=1; [ -n "$which" ] && [ -z "$CASES" ] && args="--which plain" || args=$CASES
           elif [ -n "$which" ] && [ -z "$CASES" ]; then run=1 args=rec
           else run= args=; echo "rec: nothing, the first job has it all" >> "$GITHUB_STEP_SUMMARY"; fi
-          { echo "run=$run"; echo "args=$args"; } >> "$GITHUB_OUTPUT"
+          { echo "run=$run"; echo "args=$args"; echo "search_cache=$sc"; } >> "$GITHUB_OUTPUT"
 
-      # this repository's own files: the ctil that tests.yml uses too, whose key is what it is made from (ctil-key.sh). The key here left out its C
-      # (tools/btil) and the engines' Lisp (src/isel, src/isa), so a change of those was checked with the ctil from before it
       - if: steps.half.outputs.run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -133,8 +156,6 @@ jobs:
         with:
           save-build-cache: 'false'
 
-      # ctil's own run cache (docs/ctil.md, --cache): a case is taken from it only when ctil, its options, the bytes of each file it was given
-      # and of all that its Lisp opened are the same; a run that failed is never kept. So a landing runs the cases that load what it changed
       - if: steps.half.outputs.run
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -142,31 +163,223 @@ jobs:
           key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: runs1-${{ matrix.half }}-
 
+      - if: steps.half.outputs.run && steps.half.outputs.search_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: search-cache
+          key: cm-search1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            cm-search1-${{ matrix.half }}-
+            cm-search1-
+
       - name: check-machines
         if: steps.half.outputs.run
         env:
           ARGS: ${{ steps.half.outputs.args }}
+          HAS_SC: ${{ steps.half.outputs.search_cache }}
         run: |
-          # the longest first; every file through the reader (check-reads.py) is the first job's
           [ "$ARGS" != rec ] || ARGS=$(python3 .ci/rec-cases.py tools/ci/check-machines.py)
-          mkdir -p runs; nproc; free -m | sed -n 2p; names() { find runs -type f -printf '%P\n' | sort | sha256sum; }; had=$(names)
+          mkdir -p runs; nproc; free -m | sed -n 2p; names() { find "$1" -type f -printf '%P\n' | sort | sha256sum; }; had=$(names runs)
+          sc_opts=()
+          if [ -n "$HAS_SC" ]; then
+            mkdir -p search-cache; had_sc=$(names search-cache)
+            sc_opts=(--search-cache "$PWD/search-cache")
+          fi
           # shellcheck disable=SC2086
           python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" \
-            --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
+            --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" "${sc_opts[@]}" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
           { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs
-          [ "$(names)" = "$had" ] || echo "NEW_RUNS=1" >> "$GITHUB_ENV"
+          [ "$(names runs)" = "$had" ] || echo "NEW_RUNS=1" >> "$GITHUB_ENV"
+          [ -z "$HAS_SC" ] || [ "$(names search-cache)" = "$had_sc" ] || echo "NEW_SEARCH=1" >> "$GITHUB_ENV"
           exit "$r"
 
-      # xspe's menu reads the cmake files with a reader of its own, which check-machines does not ask; said after its cases, whatever they gave
+      # Run menu-reads.sh on rec (faster than plain) on full runs, or on plain when scoped to explicit cases
       - name: The menu reads the tree
-        if: ${{ !cancelled() && matrix.half == 'plain' && steps.half.outcome == 'success' }}
+        if: ${{ !cancelled() && ((inputs.cases == '' && matrix.half == 'rec') || (inputs.cases != '' && matrix.half == 'plain')) && steps.half.outcome == 'success' }}
         run: |
           .ci/menu-reads.sh "$RUNNER_TEMP/menu" 2>&1 | tee menu.txt; r=${PIPESTATUS[0]}
           { echo '```'; grep -E '^(FAIL|menu:)' menu.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit "$r"
 
-      # after a red run too: the cases that passed are kept. A run that computed nothing new saves nothing
       - if: always() && env.NEW_RUNS
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: runs
           key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - if: always() && env.NEW_SEARCH
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: search-cache
+          key: cm-search1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Full machine modes across 5 balanced shards (parallel with fast gate and optional plans.yml dispatch)
+  machines-modes:
+    needs: ctil
+    if: ${{ inputs.cases == '' }}
+    name: "machines (${{ matrix.half }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        half: ["modes-1of5", "modes-2of5", "modes-3of5", "modes-4of5", "modes-5of5"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarletnx/xspe
+          ref: main
+          fetch-depth: ${{ inputs.prs != '' && 0 || 1 }}
+          filter: "blob:none"
+          persist-credentials: false
+
+      - name: The sum
+        env:
+          PRS: ${{ inputs.prs }}
+          BASE: ${{ inputs.prs == '' && (inputs.base || needs.ctil.outputs.sha) || inputs.base }}
+        run: |
+          case "$PRS$BASE" in *[!0-9a-f\ ]*) echo "prs or base holds something else than numbers" >> "$GITHUB_STEP_SUMMARY"; exit 2;; esac
+          git config user.name xspe-ci && git config user.email xspe-ci@localhost
+          if [ -n "$BASE" ]; then
+            git cat-file -e "$BASE^{commit}" 2> /dev/null || git fetch -q --depth 1 origin "$BASE"
+            git checkout -q --detach "$BASE"
+          fi
+          echo "main $(git rev-parse --short=9 HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          for p in $PRS; do
+            git fetch -q origin "pull/$p/head"; h=$(git rev-parse --short=9 FETCH_HEAD)
+            if git merge -q --no-edit -m "sum: $p" FETCH_HEAD; then echo "#$p at $h" >> "$GITHUB_STEP_SUMMARY"
+            else echo "**#$p at $h conflicts:** $(git diff --name-only --diff-filter=U | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"; exit 3; fi
+          done
+
+      - name: What this job checks
+        id: half
+        env:
+          HALF: ${{ matrix.half }}
+        run: |
+          modes=; ! grep -q -- "'modes'" tools/ci/check-machines.py || modes=1
+          sc=; ! grep -q -- "'--search-cache'" tools/ci/check-machines.py || sc=1
+          n=${HALF#modes-}
+          if [ -n "$modes" ]; then run=1 args="--which modes --part ${n%of*}/${n#*of}"
+          else run= args=; echo "$HALF: nothing, this tree's check-machines.py does not know the modes" >> "$GITHUB_STEP_SUMMARY"; fi
+          { echo "run=$run"; echo "args=$args"; echo "search_cache=$sc"; } >> "$GITHUB_OUTPUT"
+
+      - if: steps.half.outputs.run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: .ci
+          persist-credentials: false
+      - if: steps.half.outputs.run
+        uses: ./.ci/.github/actions/ctil
+        with:
+          save-build-cache: 'false'
+
+      - if: steps.half.outputs.run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: runs
+          key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: runs1-${{ matrix.half }}-
+
+      - if: steps.half.outputs.run && steps.half.outputs.search_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: search-cache
+          key: cm-search1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            cm-search1-${{ matrix.half }}-
+            cm-search1-
+
+      - name: check-machines
+        if: steps.half.outputs.run
+        env:
+          ARGS: ${{ steps.half.outputs.args }}
+          HAS_SC: ${{ steps.half.outputs.search_cache }}
+        run: |
+          mkdir -p runs; nproc; free -m | sed -n 2p; names() { find "$1" -type f -printf '%P\n' | sort | sha256sum; }; had=$(names runs)
+          sc_opts=()
+          if [ -n "$HAS_SC" ]; then
+            mkdir -p search-cache; had_sc=$(names search-cache)
+            sc_opts=(--search-cache "$PWD/search-cache")
+          fi
+          # shellcheck disable=SC2086
+          python3 tools/ci/check-machines.py --ctil "$PWD/ctil-bin/ctil" --timeout 900 --jobs "$(nproc)" \
+            --cache "$PWD/runs" --cache-max 400 --work-dir "$RUNNER_TEMP/cases" "${sc_opts[@]}" $ARGS 2>&1 | tee out.txt; r=${PIPESTATUS[0]}
+          { echo "${{ matrix.half }}:"; echo '```'; grep -E '^(FAIL|check-machines:)' out.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; du -sm runs
+          [ "$(names runs)" = "$had" ] || echo "NEW_RUNS=1" >> "$GITHUB_ENV"
+          [ -z "$HAS_SC" ] || [ "$(names search-cache)" = "$had_sc" ] || echo "NEW_SEARCH=1" >> "$GITHUB_ENV"
+          exit "$r"
+
+      - if: always() && env.NEW_RUNS
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: runs
+          key: runs1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - if: always() && env.NEW_SEARCH
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: search-cache
+          key: cm-search1-${{ matrix.half }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Fast-gate parallel dispatch: launches plans.yml as soon as ctil + plain + rec pass (~2.5-3.2 min)
+  # (name does not start with "machines" so land.sh's checkRun filter ignores it when skipped)
+  dispatch-plans:
+    needs: [ctil, machines-fast]
+    if: ${{ inputs.plans && inputs.prs == '' && needs.ctil.result == 'success' && needs.machines-fast.result == 'success' }}
+    name: "fast-gate: dispatch plans"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+    steps:
+      - id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.ctil.outputs.sha }}
+          PLANS_BASE: ${{ inputs.plans_base }}
+          PLANS_CPUS: ${{ inputs.plans_cpus }}
+          PLANS_MACHINES: ${{ inputs.plans_machines }}
+          PLANS_PUBLISH: ${{ inputs.plans_publish }}
+        run: |
+          tag="m-${GITHUB_RUN_ID}"
+          args=(-f sha="$SHA" -f publish="$PLANS_PUBLISH" -f tag="$tag")
+          [ -z "$PLANS_BASE" ] || args+=(-f base="$PLANS_BASE")
+          [ -z "$PLANS_CPUS" ] || args+=(-f cpus="$PLANS_CPUS")
+          [ -z "$PLANS_MACHINES" ] || args+=(-f machines="$PLANS_MACHINES")
+          gh workflow run plans.yml --repo "$GH_REPO" --ref "$GITHUB_REF_NAME" "${args[@]}"
+          run_id=''
+          for _ in $(seq 1 20); do
+            sleep 3
+            run_id=$(gh api "repos/$GH_REPO/actions/workflows/plans.yml/runs?event=workflow_dispatch&per_page=20" | \
+              jq -r --arg t "[$tag]" '[.workflow_runs[] | select(.display_title | contains($t))][0].id // empty')
+            [ -z "$run_id" ] || break
+          done
+          if [ -z "$run_id" ]; then
+            echo "failed to locate dispatched plans.yml run with tag [$tag]" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "dispatched plans.yml run https://github.com/$GH_REPO/actions/runs/$run_id (sha=${SHA:0:9}, tag=$tag)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Safety guard: cancel the dispatched plans.yml run automatically if any modes-* shard fails or is cancelled
+  cancel-plans:
+    needs: [machines-modes, dispatch-plans]
+    if: ${{ always() && needs.dispatch-plans.outputs.run_id != '' && needs.machines-modes.result != 'success' && needs.machines-modes.result != 'skipped' }}
+    name: "modes-guard: cancel plans"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLANS_RUN_ID: ${{ needs.dispatch-plans.outputs.run_id }}
+          MODES_RESULT: ${{ needs.machines-modes.result }}
+        run: |
+          echo "modes-guard: machines-modes finished with '$MODES_RESULT' — cancelling plans.yml run $PLANS_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh run cancel "$PLANS_RUN_ID" --repo "$GH_REPO" || gh api -X POST "repos/$GH_REPO/actions/runs/$PLANS_RUN_ID/cancel"
