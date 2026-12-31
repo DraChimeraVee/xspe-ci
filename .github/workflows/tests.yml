@@ -1,21 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Tests of scarletnx/xspe at one public commit: no GPU, no console, nobody's files, nothing timed. Two kinds of part, side by side:
-#   part  golden tests that are ctil on the tree's own files. They need no build tree: ctil alone, which the cache has (run-list.py)
-#   tree  every other test: a configured build tree of a machine (the action `tree`), and in it xspe's own tools/ci/run-tests.py (run-tree.py)
-# Started by agent-tools' shared-test.py, which chooses the tests, deals them out to the parts, and reads each part's artifact.
+# Tests of scarletnx/xspe at one public commit: no GPU, no console, nobody's files, nothing timed (except the optional
+# nx_lle_bench native ARM64 A57 measurement). Three kinds of job, side by side:
+#   part   golden tests that are ctil on the tree's own files. They need no build tree: ctil alone, which the cache has (run-list.py)
+#   tree   every other x86-64 test: a configured build tree of a machine (the action `tree`), and in it xspe's own tools/ci/run-tests.py (run-tree.py)
+#   arm64  native AArch64 CTests on ubuntu-24.04-arm (clang-18, Ninja, tools/ci/run-tests.py), plus optional nx:lle A57 benchmark (bench-nx-lle.py)
+# Started by agent-tools' shared-test.py (which chooses the tests, deals them out to the parts, and reads each part's artifact),
+# nightly.yml (workflow_call), or by hand for native ARM64 CTests / nx:lle measurement:
+#   gh workflow run tests.yml -f sha=<commit> -f machine=nx -f arm64_mode=lle -f arm64='^(xcc_|cbcaot_|rec_a64|rec_a57|nx_|cmake_rec_pairs)' -f nx_lle_bench=true -f tag=arm64
 # LIST is what run-list.py reads. No secret is used; no game, firmware or key is needed; nothing is pushed.
 name: tests
-run-name: "tests at ${{ inputs.sha }} (${{ inputs.tag }})"
+run-name: "tests at ${{ inputs.sha || 'main' }} (${{ inputs.tag }})"
 
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: 'the commit of scarletnx/xspe, whole'
-        required: true
+        description: 'the commit of scarletnx/xspe, whole; empty: main as it is'
+        default: ''
       list:
-        description: 'the tests: json, xz, base64 (run-list.py, run-tree.py)'
-        required: true
+        description: 'the tests: json, xz, base64 (run-list.py, run-tree.py); empty when running arm64/nx_lle_bench alone'
+        default: ''
       parts:
         description: 'the parts of the list that are ctil alone, a json array: [0,1]; []: none'
         default: '[0]'
@@ -31,6 +35,16 @@ on:
       tag:
         description: 'a word for the title'
         default: 'by hand'
+      arm64:
+        description: 'native ARM64 CTests on ubuntu-24.04-arm (ctest -R regex); empty: skip'
+        default: ''
+      arm64_mode:
+        description: 'optional XSPE_MODE for the ubuntu-24.04-arm CTest job (e.g. lle); empty: machine default'
+        default: ''
+      nx_lle_bench:
+        description: 'build nx:lle with A57 recompiler on ubuntu-24.04-arm and measure recompiled vs --interp'
+        type: boolean
+        default: false
   workflow_call:  # nightly.yml: the same list, in its own run
     inputs:
       sha: { type: string, required: true }
@@ -40,26 +54,29 @@ on:
       machine: { type: string, default: ps3 }
       ctil: { type: string, default: 'build' }
       tag: { type: string, default: 'by hand' }
+      arm64: { type: string, default: '' }
+      arm64_mode: { type: string, default: '' }
+      nx_lle_bench: { type: boolean, default: false }
 
 permissions:
   contents: read
 
 jobs:
   ctil:
-    if: inputs.ctil == 'build' && inputs.parts != '[]'
+    if: inputs.list != '' && inputs.ctil == 'build' && inputs.parts != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/ctil
 
   part:
     needs: ctil
-    if: ${{ !cancelled() && needs.ctil.result != 'failure' && inputs.parts != '[]' }}
+    if: ${{ !cancelled() && inputs.list != '' && needs.ctil.result != 'failure' && inputs.parts != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -69,7 +86,7 @@ jobs:
         part: ${{ fromJSON(inputs.parts) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/ctil
@@ -84,7 +101,7 @@ jobs:
         with: { name: "part-${{ matrix.part }}", path: "result-*.json", retention-days: 3 }
 
   tree:
-    if: inputs.trees != '[]'
+    if: inputs.list != '' && inputs.trees != '[]'
     runs-on: ubuntu-26.04
     timeout-minutes: 240
     strategy:
@@ -94,7 +111,7 @@ jobs:
         part: ${{ fromJSON(inputs.trees) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/tree
@@ -110,3 +127,247 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "logs-${{ matrix.part }}", path: "build/Testing/run-tests/*.xml", retention-days: 3, if-no-files-found: ignore }
+
+  arm64:
+    if: inputs.arm64 != ''
+    name: "arm64 (${{ inputs.machine }}${{ inputs.arm64_mode != '' && format(':{0}', inputs.arm64_mode) || '' }})"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      SHA: ${{ inputs.sha }}
+      MACHINE: ${{ inputs.machine }}
+      MODE: ${{ inputs.arm64_mode }}
+      REGEX: ${{ inputs.arm64 }}
+    steps:
+      - name: Validate inputs
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 2; }
+          [[ -z $SHA || $SHA =~ ^[0-9a-f]{40}$ ]] || say "sha is not a whole commit"
+          [[ $MACHINE =~ ^[a-z0-9_/.-]+$ ]] || say "machine is no name"
+          [[ -z $MODE || $MODE =~ ^[a-z0-9_]+$ ]] || say "arm64_mode is no mode name"
+          [[ $REGEX =~ ^[][A-Za-z0-9_.*+?|()^$-]+$ ]] || say "arm64 regex has unexpected characters"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", fetch-depth: 0, filter: "blob:none", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - name: Host info
+        run: |
+          { echo "xspe $(git rev-parse HEAD)"
+            uname -a
+            lscpu | grep -E 'Architecture|Model name|CPU\(s\)|Flags' | head -6 || true
+            free -m | sed -n '1,2p'; } | tee machine.txt
+          { echo '### ARM64 CTests'; echo '```'; cat machine.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-apt
+          key: arm64-tests-apt1-ubuntu2404-clang18-
+          restore-keys: |
+            arm64-tests-apt1-ubuntu2404-clang18-
+            kit-apt1-arm64-ubuntu2404-clang18-
+      - name: Install toolchain
+        id: apt
+        run: |
+          pkgs=(clang-18 llvm-18 lld-18 libclang-rt-18-dev ninja-build ccache libvulkan-dev libmpfr-dev libgmp-dev)
+          need=()
+          for p in "${pkgs[@]}"; do dpkg -s "$p" > /dev/null 2>&1 || need+=("$p"); done
+          if [ ${#need[@]} -gt 0 ]; then
+            debs="$HOME/arm64-apt/debs"
+            mkdir -p "$debs/partial"
+            installed=0
+            if ls "$debs"/*.deb > /dev/null 2>&1; then
+              if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --force-confnew "$debs"/*.deb > apt.log 2>&1; then
+                still=()
+                for p in "${pkgs[@]}"; do dpkg -s "$p" > /dev/null 2>&1 || still+=("$p"); done
+                [ ${#still[@]} -eq 0 ] && installed=1
+              fi
+              [ "$installed" -eq 1 ] || sudo DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq >> apt.log 2>&1 || true
+            fi
+            if [ "$installed" -eq 0 ]; then
+              sudo apt-get update -qq > apt.log 2>&1 &&
+                sudo apt-get install -y -qq --no-install-recommends --download-only -o "Dir::Cache::archives=$debs" "${pkgs[@]}" >> apt.log 2>&1 &&
+                sudo apt-get install -y -qq --no-install-recommends -o "Dir::Cache::archives=$debs" "${pkgs[@]}" >> apt.log 2>&1 || { tail -20 apt.log; exit 1; }
+              sudo chown -R "$(id -u):$(id -g)" "$HOME/arm64-apt" || true
+              rm -rf "$debs/partial" "$debs/lock"
+              echo "save=1" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          clang-18 --version | head -1
+      - if: steps.apt.outputs.save == '1'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-apt
+          key: arm64-tests-apt1-ubuntu2404-clang18-${{ github.run_id }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-tests
+          key: arm64-tests1-${{ inputs.machine }}-${{ inputs.arm64_mode || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            arm64-tests1-${{ inputs.machine }}-${{ inputs.arm64_mode || 'default' }}-
+            arm64-tests1-
+      - name: Configure and build ctil
+        run: |
+          K=$HOME/arm64-tests; mkdir -p "$K"/{cc,runs,search,cpm,deps}
+          CCACHE_DIR="$K/cc" ccache -M 512M > /dev/null 2>&1 || true
+          extra=()
+          [ -z "$MODE" ] || extra+=("-DXSPE_MODE=$MODE")
+          t=$SECONDS
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 \
+            -DXSPE_MACHINE="$MACHINE" "${extra[@]}" -DXSPE_ENABLE_TESTING=ON -DXSPE_WITH_SDL3=OFF -DXSPE_GPU=sw \
+            -DXSPE_VK_LIMITS=spec -DXSPE_CTIL_GPU_BACKENDS=none \
+            "-DXSPE_NATIVE_CFLAGS=-march=armv8.2-a;-mtune=generic" -DXSPE_CPU_MODEL=armv8.2-a \
+            -DXSPE_CTIL_WORKERS="$(nproc)" -DXSPE_CCACHE=ON -DXSPE_CCACHE_DIR="$K/cc" \
+            -DXSPE_CTIL_CACHE="$K/runs" -DXSPE_CTIL_CACHE_MAX=2048 \
+            -DXSPE_SEARCH_CACHE="$K/search" -DXSPE_SEARCH_CACHE_MAX=1024 \
+            -DXSPE_DEPS_CACHE="$K/deps" -DCPM_SOURCE_CACHE="$K/cpm" > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
+          echo "configured in $((SECONDS - t)) s ($(ctest --test-dir build -N | sed -n 's/^Total Tests: //p') total tests)"
+          t=$SECONDS
+          cmake --build build --target ctil > ctil.log 2>&1 || { tail -60 ctil.log; exit 1; }
+          echo "built ctil natively on $(uname -m) in $((SECONDS - t)) s"
+          ctest --test-dir build -N -R "$REGEX" | tee matched.txt
+      - name: Run ARM64 CTests
+        run: |
+          t=$SECONDS
+          set +e
+          python3 tools/ci/run-tests.py --build build -R "$REGEX" --timeout 1800 2>&1 | tee arm64-tests.log
+          r=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "Matched regex: \`$REGEX\` (finished in $((SECONDS - t)) s, exit $r)"
+            echo '```'
+            grep -E '^(run-tests:|.*(passed|failed|skipped|refused))' arm64-tests.log | tail -60 || tail -40 arm64-tests.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$r"
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-tests
+          key: arm64-tests1-${{ inputs.machine }}-${{ inputs.arm64_mode || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arm64-tests-logs
+          path: |
+            machine.txt
+            configure.log
+            ctil.log
+            matched.txt
+            arm64-tests.log
+            build/Testing/run-tests/*.xml
+            build/Testing/Temporary/LastTest.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  arm64-nx-lle-bench:
+    if: inputs.nx_lle_bench
+    name: "arm64 nx:lle A57 benchmark"
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      SHA: ${{ inputs.sha }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ -z $SHA || $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "sha is not a whole commit" | tee -a "$GITHUB_STEP_SUMMARY"; exit 2; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { repository: scarletnx/xspe, ref: "${{ inputs.sha || 'main' }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/ctil
+        with: { save-build-cache: 'false' }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/kit-apt
+          key: kit-apt1-arm64-ubuntu2404-clang18-
+          restore-keys: kit-apt1-arm64-ubuntu2404-clang18-
+      - name: Install toolchain
+        run: |
+          pkgs=(clang-18 llvm-18 lld-18 ninja-build ccache libvulkan-dev)
+          need=()
+          for p in "${pkgs[@]}"; do dpkg -s "$p" > /dev/null 2>&1 || need+=("$p"); done
+          if [ ${#need[@]} -gt 0 ]; then
+            debs="$HOME/kit-apt/debs"
+            installed=0
+            if ls "$debs"/*.deb > /dev/null 2>&1; then
+              if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --force-confnew "$debs"/*.deb > apt.log 2>&1; then
+                still=()
+                for p in "${pkgs[@]}"; do dpkg -s "$p" > /dev/null 2>&1 || still+=("$p"); done
+                [ ${#still[@]} -eq 0 ] && installed=1
+              fi
+              [ "$installed" -eq 1 ] || sudo DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq >> apt.log 2>&1 || true
+            fi
+            if [ "$installed" -eq 0 ]; then
+              sudo apt-get update -qq > apt.log 2>&1 &&
+                sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >> apt.log 2>&1 || { tail -20 apt.log; exit 1; }
+            fi
+          fi
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          lscpu | grep -E 'Architecture|Model name|CPU\(s\)|Flags' | head -6 || uname -a
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-nxlle
+          key: arm64-nxlle1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: arm64-nxlle1-
+      - name: Build nx:lle kit (A57 recompiler enabled)
+        run: |
+          K=$HOME/arm64-nxlle; mkdir -p "$K"/{cc,runs,search,cpm,deps}
+          CCACHE_DIR="$K/cc" ccache -M 512M > /dev/null 2>&1 || true
+          t=$SECONDS
+          cmake -S . -B build-nx-lle -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-18 \
+            -DXSPE_MACHINE=nx -DXSPE_MODE=lle -DXSPE_MACHINE_INTERP=OFF -DXSPE_ENABLE_TESTING=OFF \
+            -DXSPE_WITH_SDL3=OFF -DXSPE_GPU=sw -DXSPE_VK_LIMITS=spec -DXSPE_CTIL_GPU_BACKENDS=none \
+            "-DXSPE_NATIVE_CFLAGS=-march=armv8.2-a;-mtune=generic" -DXSPE_CPU_MODEL=armv8.2-a \
+            -DXSPE_PLAN_SET=auto -DXSPE_CTIL_WORKERS="$(nproc)" \
+            -DXSPE_CCACHE=ON -DXSPE_CCACHE_DIR="$K/cc" \
+            -DXSPE_CTIL_CACHE="$K/runs" -DXSPE_CTIL_CACHE_MAX=2048 \
+            -DXSPE_SEARCH_CACHE="$K/search" -DXSPE_SEARCH_CACHE_MAX=2048 \
+            -DXSPE_DEPS_CACHE="$K/deps" -DCPM_SOURCE_CACHE="$K/cpm" > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
+          grep -iE 'Guest CPU|plan set|Host CPU' configure.log || true
+          if [ -x ctil-bin/ctil ]; then
+            python3 - build-nx-lle/build.ninja <<'PY' || exit 1
+          import re, sys
+          p = sys.argv[1]
+          t = open(p).read()
+          t, n = re.subn(r'^build tools/ctil/ctil:[^\n]*(?:\n  [^\n]*)*\n', '', t, flags=re.M)
+          if n != 1:
+            sys.exit('expected 1 build tools/ctil/ctil edge in %s, found %d' % (p, n))
+          def strip(m):
+            pre, oo = m.group(1), m.group(2)
+            if pre.startswith('build tools/ctil/'):
+              return m.group(0)
+            oo = re.sub(r' tools/ctil/(?:ctil[0-9]+|ctil_engines[0-9]+|ctil_objs)\b', '', oo)
+            return pre if oo.strip() == '||' else pre + oo
+          t = re.sub(r'^(build [^\n]*?)( \|\|[^\n]*)', strip, t, flags=re.M)
+          open(p, 'w').write(t)
+          PY
+            mkdir -p build-nx-lle/tools/ctil && cp ctil-bin/ctil build-nx-lle/tools/ctil/ctil && chmod +x build-nx-lle/tools/ctil/ctil
+            echo "using cached ctil-bin/ctil"
+          fi
+          t=$SECONDS
+          cmake --build build-nx-lle --target kit > kit.log 2>&1 || { grep -E 'error|FAILED|ctil:' kit.log | head -40; tail -40 kit.log; exit 1; }
+          k=$(find build-nx-lle -maxdepth 1 -type f -name 'kit*' -executable | head -1)
+          [ -x "$k" ] || { echo "kit binary not found"; ls -la build-nx-lle; exit 1; }
+          echo "KIT_BIN=$k" >> "$GITHUB_ENV"
+          echo "built $(basename "$k") ($(du -h "$k" | cut -f1)) in $((SECONDS - t)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure nx:lle A57 recompiled vs --interp
+        run: |
+          python3 .ci/bench-nx-lle.py --kit "$KIT_BIN" --trials 3 --out-md nx-lle-bench.md --out-json nx-lle-bench.json
+          cat nx-lle-bench.md >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/arm64-nxlle
+          key: arm64-nxlle1-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arm64-nx-lle-bench
+          path: |
+            nx-lle-bench.md
+            nx-lle-bench.json
+            configure.log
+            kit.log
+          retention-days: 7
+          if-no-files-found: ignore
