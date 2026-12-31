@@ -2,7 +2,8 @@
 # The plan searches of scarletnx/xspe's kits at one public commit, as sets that a build takes instead of searching (xspe's XSPE_PLAN_SET=auto):
 # <machine>-<mode>-<processor>.tar.xz and .list (plan-set.py), assets of the release plans-<commit>, and a line of each in index.tsv of the release
 # plan-sets. Before that a second machine with an empty cache builds from the set, and its plan files must be the searched ones, byte for byte.
-# Each kit's search and check are plans-kit.yml, so a kit is checked as soon as it is searched.
+# Each kit's search, check and publication are in plans-kit.yml, so every verified set is published immediately under PLAN_LOCK (no polling watcher
+# holding a runner). Multi-pair kits run their pairs in parallel.
 # For the processors that xspe has prices for: two levels, and single ones by name (XSPE_CPU_MODEL).
 #
 # Every half hour, and when asked for (-f main=true), it looks at xspe's main and searches the kits that main has reached since their last
@@ -10,15 +11,13 @@
 # that are free (plan-watch.py; -f parallel=N to override). A search that an earlier run did is found in that run's search cache under its own name,
 # so only what changed is searched.
 # A landing of a group: -f sha=<its commit> -f base=<the commit it goes on>. The kits are those that base..sha reaches, for x86-64-v3 alone (-f cpus
-# for more), and the job "the landing may go" is green when they are searched and checked; main's own run does the other processors afterwards.
-# The x86-64-v3 kits start first in every run. Checked sets are published as they come: by the job that waits for x86-64-v3, then by the job
-# `publish`, which follows the rest.
+# for more), and the job "the landing may go" is green as soon as kit-v3 finishes; main's own run does the other processors afterwards.
 # When main changes a file that a kit's searches read (plan-reads.py) while a timetable's run is on its way, that kit's searches, if they have not
 # begun, are left to the next run unless it was left out twice in a row or its newest published set is at least 6 hours old (plan-skip.py).
 # No secret, game, firmware or key is needed. A pull request that changes this does two small machines, one with plans, whose kit it
 # builds too, and one without, and publishes nothing.
 name: plans
-run-name: "plans: ${{ (github.event_name == 'schedule' || inputs.main) && 'main' || inputs.base && 'group' || inputs.machines || 'all' }} (${{ github.event_name }})"
+run-name: "plans: ${{ (github.event_name == 'schedule' || inputs.main) && 'main' || inputs.base && 'group' || inputs.machines || 'all' }} (${{ github.event_name }})${{ inputs.tag && format(' [{0}]', inputs.tag) || '' }}"
 
 on:
   schedule:
@@ -38,7 +37,7 @@ on:
         description: 'the processors (XSPE_CPU_MODEL), a json array; empty: ["x86-64-v3"] with a base, else all four'
         default: ''
       parallel:
-        description: 'kits at once, at most, each on one machine; empty or 0: 14 with a base, else what is free (plan-watch.py)'
+        description: 'kits at once, at most; empty or 0: 14 with a base, else what is free (plan-watch.py)'
         default: ''
       main:
         description: 'as the timetable: main as it is, and the kits that it reached'
@@ -48,6 +47,9 @@ on:
         description: 'make the release'
         type: boolean
         default: true
+      tag:
+        description: 'optional label appended to run-name (used by machines.yml fast-gate dispatch)'
+        default: ''
   pull_request:
     paths: ['.github/workflows/plans.yml', '.github/workflows/plans-kit.yml', 'plan-set.py', 'plan-matrix.py', 'plan-machines.txt', 'plan-lost.py', 'plan-secs.py', 'plan-reads.py', 'plan-skip.py', 'plan-publish.sh', 'plan-watch.py', 'kit-plans.sh']
 
@@ -58,7 +60,7 @@ concurrency: # one run for main at a time; the next one takes main as it is then
   group: plans-${{ (github.event_name == 'schedule' || inputs.main) && 'main' || github.run_id }}
 
 jobs:
-  what:  # the one commit of all the jobs, and the jobs
+  what:  # the one commit of all the jobs, and the jobs (split into x86-64-v3 first, then other processors)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -66,7 +68,8 @@ jobs:
       actions: read  # the machines that other runs have
     outputs:
       sha: ${{ steps.what.outputs.sha }}
-      matrix: ${{ steps.what.outputs.matrix }}
+      matrix_v3: ${{ steps.what.outputs.matrix_v3 }}
+      matrix_rest: ${{ steps.what.outputs.matrix_rest }}
       parallel: ${{ steps.what.outputs.parallel }}
     steps:
       # actions/checkout v7.0.1
@@ -110,33 +113,63 @@ jobs:
             echo "${base:+${base:0:9}..}${sha:0:9} reaches no kit" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          m_v3=$(jq -c '{include: [.include[] | select(.cpu == "x86-64-v3")]}' <<< "$m")
+          m_rest=$(jq -c '{include: [.include[] | select(.cpu != "x86-64-v3")]}' <<< "$m")
+          n_v3=$(jq '.include | length' <<< "$m_v3")
+          n_rest=$(jq '.include | length' <<< "$m_rest")
           kind=group; [ -z "$BASE" ] || kind=landing; [ "$MAIN" != true ] || kind=main
           slots=$(python3 plan-watch.py slots "$kind" "$PARALLEL")
           parallel=${slots%%$'\t'*}
-          { echo "matrix=$m"; echo "parallel=$parallel"; } >> "$GITHUB_OUTPUT"
-          echo "scarletnx/xspe at $sha, $n sets, $parallel at once (${slots#*$'\t'})" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$n_v3" = 0 ] || echo "matrix_v3=$m_v3" >> "$GITHUB_OUTPUT"
+          [ "$n_rest" = 0 ] || echo "matrix_rest=$m_rest" >> "$GITHUB_OUTPUT"
+          echo "parallel=$parallel" >> "$GITHUB_OUTPUT"
+          echo "scarletnx/xspe at $sha, $n sets ($n_v3 v3, $n_rest other), $parallel at once (${slots#*$'\t'})" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  ctil:  # built once when missing; each kit's two jobs restore it from the cache
+  ctil:  # built once when missing; also warms weekly kit-apt .deb cache so kit jobs skip apt-get network latency
     needs: what
-    if: needs.what.outputs.matrix
+    if: needs.what.outputs.matrix_v3 != '' || needs.what.outputs.matrix_rest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - id: apt-key
+        run: echo "week=$(date -u +%Gw%V)" >> "$GITHUB_OUTPUT"
+      - id: apt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/kit-apt
+          key: kit-apt1-ubuntu2404-clang18-${{ steps.apt-key.outputs.week }}
+          restore-keys: kit-apt1-ubuntu2404-clang18-
+      - name: Warm kit-apt .deb cache
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: |
+          pkgs=()
+          for p in clang-18 llvm-18 lld-18 ninja-build libvulkan-dev; do
+            dpkg -s "$p" > /dev/null 2>&1 || pkgs+=("$p")
+          done
+          if [ ${#pkgs[@]} -gt 0 ]; then
+            debs="$HOME/kit-apt/debs"
+            mkdir -p "$debs/partial"
+            sudo apt-get update -qq &&
+              sudo apt-get install -y -qq --no-install-recommends --download-only -o "Dir::Cache::archives=$debs" "${pkgs[@]}"
+            sudo chown -R "$(id -u):$(id -g)" "$HOME/kit-apt" || true
+            rm -rf "$debs/partial" "$debs/lock"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ needs.what.outputs.sha }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: .ci, persist-credentials: false }
       - uses: ./.ci/.github/actions/ctil
 
-  kit:  # its search, then its check: two machines, one after the other
+  kit-v3:  # x86-64-v3 kits first; each kit checks and publishes its own set immediately
     needs: [what, ctil]
-    if: needs.what.outputs.matrix
+    if: needs.what.outputs.matrix_v3 != ''
     name: "${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.cpu }}"
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
-      # of kits. A kit has one machine at a time, so it is of machines too
       max-parallel: ${{ fromJSON(needs.what.outputs.parallel) }}
-      matrix: ${{ fromJSON(needs.what.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.what.outputs.matrix_v3) }}
     uses: ./.github/workflows/plans-kit.yml
     with:
       sha: ${{ needs.what.outputs.sha }}
@@ -144,48 +177,48 @@ jobs:
       mode: ${{ matrix.mode }}
       cpu: ${{ matrix.cpu }}
       main: ${{ github.event_name == 'schedule' || inputs.main == true }}
+      publish: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      pair1: ${{ matrix.pair1 }}
+      pair2: ${{ matrix.pair2 }}
 
-  # beside the kits: it waits for x86-64-v3's, publishing each checked set as it comes, and is green when a landing may go
+  # 2-second gate job (replaces 45-min polling runner): green as soon as all x86-64-v3 kits are searched, checked, and published
   landing:
-    needs: [what, ctil]
-    if: ${{ !cancelled() && needs.what.result == 'success' && (inputs.base || needs.what.outputs.matrix) }}
+    needs: [what, ctil, kit-v3]
+    if: ${{ !cancelled() && needs.what.result == 'success' && (inputs.base != '' || needs.what.outputs.matrix_v3 != '') && (needs.ctil.result == 'success' || needs.ctil.result == 'failure' || needs.ctil.result == 'skipped') && (needs.kit-v3.result == 'success' || needs.kit-v3.result == 'failure' || needs.kit-v3.result == 'skipped') }}
     name: "${{ inputs.base && 'the landing may go' || 'x86-64-v3 is searched' }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    permissions:
-      contents: write  # the release, in this repository alone
-      actions: read  # the run's jobs and artifacts
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false }
       - env:
-          SHA: ${{ needs.what.outputs.sha }}
-          MATRIX: ${{ needs.what.outputs.matrix }}
+          MATRIX_V3: ${{ needs.what.outputs.matrix_v3 }}
           CTIL: ${{ needs.ctil.result }}
-          DO: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && 'publish' || 'dry' }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          KIT_V3: ${{ needs.kit-v3.result }}
         run: |
-          [ -n "$MATRIX" ] || { echo "no kit is reached: the landing may go" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ -z "$MATRIX_V3" ]; then
+            echo "no kit is reached: the landing may go" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           [ "$CTIL" = success ] || { echo "ctil: $CTIL, so no kit is searched"; exit 1; }
-          r=0; python3 plan-watch.py wait "$MATRIX" x86-64-v3 "$SHA" "$DO" || r=$?
-          [ "$r" != 0 ] || echo "x86-64-v3: every kit searched and checked" >> "$GITHUB_STEP_SUMMARY"
-          exit "$r"
+          [ "$KIT_V3" = success ] || { echo "x86-64-v3 kits: $KIT_V3"; exit 1; }
+          echo "x86-64-v3: every kit searched, checked, and published" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  publish:  # the other processors' sets as they come, and the sets that passed, whatever became of the others
-    needs: [what, ctil, landing]
-    if: ${{ !cancelled() && needs.ctil.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
+  kit-rest:  # remaining processors after x86-64-v3; skipped completely when only x86-64-v3 was requested
+    needs: [what, ctil, kit-v3]
+    if: ${{ !cancelled() && needs.what.result == 'success' && needs.ctil.result == 'success' && (needs.kit-v3.result == 'success' || needs.kit-v3.result == 'failure' || needs.kit-v3.result == 'skipped') && needs.what.outputs.matrix_rest != '' }}
+    name: "${{ matrix.machine }} ${{ matrix.mode }} ${{ matrix.cpu }}"
     permissions:
       contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { persist-credentials: false }
-      - env:
-          SHA: ${{ needs.what.outputs.sha }}
-          MATRIX: ${{ needs.what.outputs.matrix }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: python3 plan-watch.py wait "$MATRIX" all "$SHA" publish || echo "a kit failed; what passed is published"
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.what.outputs.parallel) }}
+      matrix: ${{ fromJSON(needs.what.outputs.matrix_rest) }}
+    uses: ./.github/workflows/plans-kit.yml
+    with:
+      sha: ${{ needs.what.outputs.sha }}
+      machine: ${{ matrix.machine }}
+      mode: ${{ matrix.mode }}
+      cpu: ${{ matrix.cpu }}
+      main: ${{ github.event_name == 'schedule' || inputs.main == true }}
+      publish: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+      pair1: ${{ matrix.pair1 }}
+      pair2: ${{ matrix.pair2 }}

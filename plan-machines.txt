@@ -1,8 +1,9 @@
 # The kits whose plans plans.yml searches: XSPE_MACHINE, or XSPE_MACHINE:XSPE_MODE for a machine with more than one here (each with its mode).
+# Optional pair columns after the machine name split multi-pair kits into parallel per-pair search -> check pipelines in plans-kit.yml.
 # In the order they start where no search's seconds are published yet (plan-matrix.py): the ones that are built the most first.
-ps3:hle
-ps3:mle
-ps2
+ps3:hle ppcx86 spux86
+ps3:mle ppcx86 spux86
+ps2 mipsx86 vux86
 n64
 ps1
 psp
@@ -13,7 +14,7 @@ x360
 gba
 nds
 ctr
-nx
+nx a64x86 a32x86
 md
 neogeo
 saturn
