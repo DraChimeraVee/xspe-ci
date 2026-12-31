@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: scarletnx/xspe
-          ref: 77154c2ee2237383cc719ee908f121dbc97d1fb3
+          ref: 19de60c40ac548a97da5850f886e8d74b7278bb3
           path: xspe
           persist-credentials: false
           sparse-checkout-cone-mode: false
