@@ -64,7 +64,8 @@ jobs:
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 2; }
           [[ -z $SHA || $SHA =~ ^[0-9a-f]{40}$ ]] || say "sha is not a whole commit"
           [[ $MACHINE =~ ^[a-z0-9]+$ && $GPU =~ ^[a-z0-9_-]+$ ]] || say "machine or gpu is no name"
-          [[ -z $TESTS || $TESTS =~ ^[][A-Za-z0-9_.*+?|()^$-]+$ ]] || say "tests has letters that no test's name needs"
+          ok='^[][A-Za-z0-9_.*+?|()^$-]+$' # in a variable: written in the [[ ]], its $- is the shell's own flags, and a $ was refused
+          [[ -z $TESTS || $TESTS =~ $ok ]] || say "tests has letters that no test's name needs"
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { repository: scarletnx/xspe, ref: "${{ inputs.sha }}", persist-credentials: false }
