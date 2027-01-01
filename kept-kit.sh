@@ -15,7 +15,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 X
  # native is the building machine's CPU, which a cross build is not for
- A=("-DCMAKE_TOOLCHAIN_FILE=$PWD/cross.cmake" -DXSPE_BUILD_CC=/usr/lib/llvm-23/bin/clang "-DXSPE_NATIVE_CFLAGS=$F" -DXSPE_COST_CPU=generic -DXSPE_X86_FEATURES=none -DXSPE_A64_FEATURES=none)
+ A=("-DCMAKE_TOOLCHAIN_FILE=$PWD/cross.cmake" -DXSPE_BUILD_CC=/usr/lib/llvm-23/bin/clang "-DXSPE_NATIVE_CFLAGS=$F" -DXSPE_FILE_HOST=pread -DXSPE_NET_HOST=sockets -DXSPE_WAIT_HOST=epoll) # qemu-user refuses io_uring
 fi
 cd xspe
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_ENABLE_TESTING=OFF "-DXSPE_MACHINE=$M" -DXSPE_MACHINE_INTERP=OFF -DXSPE_ISEL_SUPEROPT=OFF -DXSPE_PLAN_SET=OFF \
