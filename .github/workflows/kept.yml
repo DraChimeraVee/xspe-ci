@@ -3,9 +3,8 @@
 # (xspe docs/rec.md). HOST is native (the runner's own), ppc64 (big-endian) or riscv64: the last two are cross builds that run in qemu-user.
 # No secret, no firmware, no game: the public tree and the public release of the test program.
 name: kept
-run-name: "kept translations at ${{ inputs.sha || 'the commit in the file' }}"
+run-name: "kept translations at ${{ inputs.sha }}"
 on:
-  push: { branches: [dravee/kept-hosts] }
   workflow_dispatch:
     inputs:
       sha: { description: "commit of scarletnx/xspe", required: true }
@@ -21,7 +20,6 @@ jobs:
       - id: a
         env: { SHA: "${{ inputs.sha }}", CASES: "${{ inputs.cases }}" }
         run: |
-          [ -n "$SHA" ] || { SHA=$(sed -n 1p kept-list); CASES=$(sed -n 2p kept-list); }
           [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit: $SHA"; exit 1; }
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           jq -cn --arg c "$CASES" '[$c | splits(" +") | select(. != "") | split(":") | {name: .[0], machine: .[1],
