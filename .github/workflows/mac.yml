@@ -32,6 +32,11 @@ on:
         description: "what the configure says with no compiler named, a small gba program in the kit, and the same kit by the menu's builder"
         type: boolean
         default: false
+      kit_cc:
+        description: "the kit's compiler (XSPE_KIT_CC): cc for a commit from before xcc wrote a kit for macOS; default: what the configure takes"
+        type: choice
+        options: [default, cc, xcc]
+        default: default
       runner:
         description: "GitHub's label of the Mac"
         type: choice
@@ -57,6 +62,7 @@ jobs:
       SHA: ${{ inputs.sha }}
       MACHINE: ${{ inputs.machine || 'nx' }}
       GPU: ${{ inputs.gpu || 'mtl' }}
+      KIT_CC: ${{ inputs.kit_cc || 'cc' }} # a pull request here builds main, which may be from before that
       TESTS: ${{ github.event_name == 'pull_request' && '^(present_mtl_|air_)' || inputs.tests }}
     steps:
       - name: The inputs
@@ -77,11 +83,11 @@ jobs:
           brew list ninja > /dev/null 2>&1 || brew install -q ninja; brew list sdl3 > /dev/null 2>&1 || brew install -q sdl3
       - name: Configure
         run: |
-          # XSPE_KIT_CC=cc: xcc, the default, has no image that macOS can place yet, and the configure stops (scarletnx/xspe#6851); this goes with that
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_ENABLE_TESTING=ON -DXSPE_KIT_CC=cc \
+          cc=(); [ "$KIT_CC" = default ] || cc=("-DXSPE_KIT_CC=$KIT_CC") # xspe's own default is xcc, for macOS too since its kit is an object (#6851)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_ENABLE_TESTING=ON ${cc[@]+"${cc[@]}"} \
             -DXSPE_ACCEPT=OFF -DXSPE_ISEL_SUPEROPT=OFF -DXSPE_PLAN_SET=OFF -DXSPE_CTIL_GPU_BACKENDS=none -DXSPE_CTIL_WORKERS="$(sysctl -n hw.ncpu)" \
             > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
-          grep -iE 'warning|metal|gpu' configure.log | head -20 || true
+          grep -iE "warning|metal|gpu|kit's compiler" configure.log | head -20 || true
       - name: ctil
         run: cmake --build build --target ctil > ctil.log 2>&1 || { grep -E 'error|FAILED' ctil.log | head -40; tail -20 ctil.log; exit 1; }
       - name: The kit
