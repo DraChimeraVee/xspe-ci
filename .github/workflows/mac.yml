@@ -28,6 +28,10 @@ on:
         description: 'build the kit too'
         type: boolean
         default: true
+      menu:
+        description: "what the configure says with no compiler named, a small gba program in the kit, and the same kit by the menu's builder"
+        type: boolean
+        default: false
       runner:
         description: "GitHub's label of the Mac"
         type: choice
@@ -72,7 +76,8 @@ jobs:
           brew list ninja > /dev/null 2>&1 || brew install -q ninja; brew list sdl3 > /dev/null 2>&1 || brew install -q sdl3
       - name: Configure
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_ENABLE_TESTING=ON \
+          # XSPE_KIT_CC=cc: xcc, the default, has no image that macOS can place yet, and the configure stops (scarletnx/xspe#6851); this goes with that
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_ENABLE_TESTING=ON -DXSPE_KIT_CC=cc \
             -DXSPE_ACCEPT=OFF -DXSPE_ISEL_SUPEROPT=OFF -DXSPE_PLAN_SET=OFF -DXSPE_CTIL_GPU_BACKENDS=none -DXSPE_CTIL_WORKERS="$(sysctl -n hw.ncpu)" \
             > configure.log 2>&1 || { tail -60 configure.log; exit 1; }
           grep -iE 'warning|metal|gpu' configure.log | head -20 || true
@@ -92,6 +97,36 @@ jobs:
           python3 tools/ci/run-tests.py --local-cache --build build -R "$TESTS" --timeout 1200 > tests.log 2>&1; r=$?
           { echo '```'; grep -aE 'Test +#|tests passed|tests failed|refused|No tests' tests.log | tail -60; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           exit $r
+      - name: No compiler named
+        if: ${{ !cancelled() && inputs.menu }}
+        run: |
+          cmake -S . -B build-default -G Ninja -DCMAKE_BUILD_TYPE=Release -DXSPE_MACHINE="$MACHINE" -DXSPE_GPU="$GPU" -DXSPE_PLAN_SET=OFF \
+            -DXSPE_CTIL_GPU_BACKENDS=none > default.log 2>&1 && r=0 || r=$?
+          { echo "with no XSPE_KIT_CC the configure ends with $r:"; echo '```'; grep "The kit's compiler" default.log || true
+            grep -A6 'CMake Error' default.log || true; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The menu's builder
+        if: ${{ !cancelled() && inputs.menu }}
+        run: |
+          say() { tee -a "$GITHUB_STEP_SUMMARY"; }
+          make -C tools/gui xmbtools > menu.log 2>&1 || { tail -30 menu.log; exit 1; }
+          t=$SECONDS; r=0
+          tools/gui/xmbtools --build "$MACHINE" --src "$PWD" --out "$PWD/build-menu" --jobs "$(sysctl -n hw.ncpu)" -D XSPE_GPU="$GPU" -D XSPE_PLAN_SET=OFF \
+            -D XSPE_ISEL_SUPEROPT=OFF -D XSPE_CTIL_GPU_BACKENDS=none >> menu.log 2>&1 || r=$?
+          { echo "the menu's builder ends with $r after $((SECONDS - t)) s:"; echo '```'; grep -E "XSPE_KIT_CC|The kit's compiler|^error" menu.log || true; echo '```'; } | say
+          [ $r = 0 ] || { tail -30 menu.log; exit 1; }
+          [ "$MACHINE" = gba ] || exit 0
+          # ours: mode 3, one white pixel, a branch to itself
+          python3 -c "
+          import struct
+          rom = bytearray(0x1000); struct.pack_into('<I', rom, 0, 0xea00002e); rom[0xb2] = 0x96
+          struct.pack_into('<8I', rom, 0xC0, 0xe3a00301, 0xe3a01b01, 0xe2811003, 0xe5801000, 0xe3a02406, 0xe3e03000, 0xe1c230b0, 0xeafffffe)
+          open('pixel.gba', 'wb').write(rom)"
+          for d in build build-menu; do
+            k=$(find $d -maxdepth 1 -type f -name 'kit.*' -perm +111 | head -1); r=0
+            "$k" --headless --no-gpu --deterministic --input-dev none --frames 30 --frame-hashes --state-hash pixel.gba > run-$d.log 2>&1 || r=$?
+            { echo "$k: ends with $r"; echo '```'; grep -a "hash" run-$d.log | tail -3; grep -a "run: instructions" run-$d.log | head -1; echo '```'; } | say
+            [ $r = 0 ] || { tail -30 run-$d.log; exit 1; }
+          done
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
