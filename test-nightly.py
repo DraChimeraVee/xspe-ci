@@ -232,6 +232,89 @@ class Night(unittest.TestCase):
         self.assertEqual(unsteady, [])
         self.assertTrue(first['a'].startswith('not found'), first)
 
+    def test_kits_matrix(self):
+        all_kits = ny.kits_matrix('')
+        self.assertEqual([k['name'] for k in all_kits], ['horizon-nx', 'lv2-n64', 'android-n64'])
+        self.assertEqual(ny.kits_matrix('none'), [])
+        self.assertEqual([k['name'] for k in ny.kits_matrix('lv2-n64 horizon-nx lv2-n64')], ['lv2-n64', 'horizon-nx'])
+        with self.assertRaises(SystemExit):
+            ny.kits_matrix('unknown-kit')
+
+    def test_read_kits_and_comment(self):
+        kd = tempfile.mkdtemp(dir=self.dir)
+        os.makedirs(os.path.join(kd, 'kit-horizon-nx'))
+        os.makedirs(os.path.join(kd, 'kit-lv2-n64'))
+        with open(os.path.join(kd, 'kit-horizon-nx', 'kit-horizon-nx.json'), 'w') as f:
+            json.dump({'name': 'horizon-nx', 'platform': 'horizon', 'machine': 'nx', 'sha': SHA, 'ok': True,
+                       'stage': 'link', 'secs': 95, 'artifact': 'kit.nx.a57.hle.nro', 'bytes': 10 * 1048576, 'error': ''}, f)
+        with open(os.path.join(kd, 'kit-lv2-n64', 'kit-lv2-n64.json'), 'w') as f:
+            json.dump({'name': 'lv2-n64', 'platform': 'lv2', 'machine': 'n64', 'sha': SHA, 'ok': False,
+                       'stage': 'link', 'secs': 42, 'artifact': '', 'bytes': 0,
+                       'error': 'ld.lld: error: undefined symbol: kit_host_blobcache_kit_get'}, f)
+        kits, kerrs = ny.read_kits(['horizon-nx', 'lv2-n64', 'android-n64'], kd)
+        self.assertEqual(sorted(kits), ['horizon-nx', 'lv2-n64'])
+        self.assertEqual(len(kerrs), 1)
+        self.assertIn('kit android-n64 is missing', kerrs[0])
+        plan = {'machine': 'sms', 'next': 'ps3', 'date': '2027-01-02', 'sha': SHA, 'listed': 1, 'whole': True, 'parts': [['a']],
+                'not_there': {}, 'began': time.time()}
+        ny.update(self.state, plan, {'a': tuple(PASS)}, kerrs, [], {}, '', 'http://run', 120, (), kits)
+        text = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('**Non-PC kits (red):**', text)
+        self.assertIn('`lv2-n64` | lv2/n64 | link | `ld.lld: error: undefined symbol: kit_host_blobcache_kit_get`', text)
+        self.assertIn('Non-PC kits linked: `horizon-nx` ok (10,485,760 B, 95 s at `aaaaaaaaaa`).', text)
+        self.assertIn('kit android-n64 is missing', text)
+
+    def test_kits_night_over_night_sizes(self):
+        plan1 = {'machine': 'sms', 'next': 'ps3', 'date': '2027-01-01', 'sha': SHA, 'listed': 1, 'whole': True, 'parts': [['a']],
+                 'not_there': {}, 'began': time.time()}
+        k1 = {'android-n64': {'name': 'android-n64', 'platform': 'android', 'machine': 'n64', 'sha': SHA, 'ok': True,
+                              'stage': 'link', 'secs': 80, 'artifact': 'libkit.n64.vr4300.hle.so',
+                              'bytes': 12300000, 'text_bytes': 4000000, 'error': ''}}
+        ny.update(self.state, plan1, {'a': tuple(PASS)}, [], [], {}, '', 'http://run1', 100, (), k1)
+        t1 = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('`android-n64` ok (12,300,000 B, .text 4,000,000 B, 80 s at `aaaaaaaaaa`)', t1)
+        self.assertEqual(self.state['kits']['android-n64']['last_ok_bytes'], 12300000)
+
+        # Night 2: red — preserves last_ok_bytes / last_ok_text_bytes
+        sha2 = 'b' * 40
+        plan2 = dict(plan1, date='2027-01-02', sha=sha2)
+        k2 = {'android-n64': {'name': 'android-n64', 'platform': 'android', 'machine': 'n64', 'sha': sha2, 'ok': False,
+                              'stage': 'link', 'secs': 50, 'artifact': '', 'bytes': 0, 'text_bytes': 0, 'error': 'link err'}}
+        ny.update(self.state, plan2, {'a': tuple(PASS)}, [], [], {}, '', 'http://run2', 100, (), k2)
+        self.assertEqual(self.state['kits']['android-n64']['last_ok_bytes'], 12300000)
+        self.assertEqual(self.state['kits']['android-n64']['last_ok_text_bytes'], 4000000)
+
+        # Night 3: green again — compares against Night 1's last green byte counts
+        sha3 = 'c' * 40
+        plan3 = dict(plan1, date='2027-01-03', sha=sha3)
+        k3 = {'android-n64': {'name': 'android-n64', 'platform': 'android', 'machine': 'n64', 'sha': sha3, 'ok': True,
+                              'stage': 'link', 'secs': 82, 'artifact': 'libkit.n64.vr4300.hle.so',
+                              'bytes': 12345678, 'text_bytes': 4001024, 'error': ''}}
+        ny.update(self.state, plan3, {'a': tuple(PASS)}, [], [], {}, '', 'http://run3', 100, (), k3)
+        t3 = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('12,345,678 B (was 12,300,000 B, +45,678 B / +0.4%), .text 4,001,024 B (+1,024 B)', t3)
+        self.assertEqual(self.state['kits']['android-n64']['prev_bytes'], 12300000)
+        self.assertEqual(self.state['kits']['android-n64']['last_ok_bytes'], 12345678)
+
+        # Night 4: unchanged size
+        sha4 = 'd' * 40
+        plan4 = dict(plan1, date='2027-01-04', sha=sha4)
+        k4 = {'android-n64': dict(k3['android-n64'], sha=sha4)}
+        ny.update(self.state, plan4, {'a': tuple(PASS)}, [], [], {}, '', 'http://run4', 100, (), k4)
+        t4 = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('12,345,678 B (unchanged), .text 4,001,024 B (unchanged)', t4)
+
+    def test_read_kits_unreadable(self):
+        kd = tempfile.mkdtemp(dir=self.dir)
+        os.makedirs(os.path.join(kd, 'kit-lv2-n64'))
+        for raw in ('{bad json', json.dumps({'name': 'other', 'ok': True}), json.dumps({'name': 'lv2-n64', 'ok': 'yes'})):
+            with open(os.path.join(kd, 'kit-lv2-n64', 'kit-lv2-n64.json'), 'w') as f:
+                f.write(raw)
+            kits, kerrs = ny.read_kits(['lv2-n64'], kd)
+            self.assertEqual(kits, {})
+            self.assertEqual(len(kerrs), 1)
+            self.assertIn('kit lv2-n64 cannot be read', kerrs[0])
+
 
 if __name__ == '__main__':
     unittest.main()

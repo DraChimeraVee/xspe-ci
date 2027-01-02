@@ -52,7 +52,8 @@ A trial (2026-12-22): the light check of every machine of `scarletnx/xspe` on Gi
   x86-64-v3, published as they are checked; the job "the landing may go" says when. `plan-watch.py` waits, publishes as sets come and chooses how
   many kits run at once. A base older than sha's merge base with main reaches more kits than the group does.
 - `nightly.yml`: each night at 05:00 UTC the tests of one machine of `nightly-machines.txt` (the date says whose turn it is) at main's head,
-  through `tests.yml`. `nightly.py` keeps the red ones in one comment on xspe's issue 4338, with the first red commit of what is newly red.
+  through `tests.yml`, plus full build-and-link checks (`nightly-kit.sh`, without running) of three non-PC kits (`horizon-nx`, `lv2-n64`,
+  `android-n64`). `nightly.py` keeps the red ones in one comment on xspe's issue 4338, with the first red commit of what is newly red.
   A newly red test is run once more
   before the search (green then: not steady, listed apart), and a listed red that a night sees green is taken off whatever machine
   reported it. `nightly-only-there` names tests that are red only here. The workflow writes nothing to xspe: `python3 nightly.py --post`, on a machine
