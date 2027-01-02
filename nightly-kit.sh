@@ -34,11 +34,11 @@ case "$kit" in
 esac
 
 write_result() {
-  local ok=$1 stage=$2 artifact=$3 bytes=$4 err=$5
+  local ok=$1 stage=$2 artifact=$3 bytes=$4 text_bytes=$5 err=$6
   local secs=$((SECONDS - t0))
-  python3 - "$out/kit-$kit.json" "$kit" "$platform" "$machine" "$sha" "$ok" "$stage" "$secs" "$artifact" "$bytes" "$err" <<'PY'
+  python3 - "$out/kit-$kit.json" "$kit" "$platform" "$machine" "$sha" "$ok" "$stage" "$secs" "$artifact" "$bytes" "$text_bytes" "$err" <<'PY'
 import json, sys
-path, name, platform, machine, sha, ok, stage, secs, artifact, bytes_, err = sys.argv[1:]
+path, name, platform, machine, sha, ok, stage, secs, artifact, bytes_, text_bytes, err = sys.argv[1:]
 data = {
     'name': name,
     'platform': platform,
@@ -49,6 +49,7 @@ data = {
     'secs': int(secs),
     'artifact': artifact,
     'bytes': int(bytes_),
+    'text_bytes': int(text_bytes),
     'error': err,
 }
 with open(path, 'w') as f:
@@ -57,13 +58,24 @@ with open(path, 'w') as f:
 PY
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     if [ "$ok" = 1 ]; then
-      local mib
-      mib=$(python3 -c 'import sys; print("%.1f MiB" % (int(sys.argv[1]) / 1048576.0))' "$bytes")
-      echo "- \`$kit\` (${platform}/${machine} at \`${sha:0:10}\`): **ok** — \`$artifact\` ($mib, ${secs} s)" >> "$GITHUB_STEP_SUMMARY"
+      local size_note
+      size_note=$(python3 -c 'import sys; b, tb = int(sys.argv[1]), int(sys.argv[2]); s = "%s B (%.1f MiB)" % (format(b, ","), b / 1048576.0); print(s + (", .text %s B" % format(tb, ",") if tb > 0 else ""))' "$bytes" "$text_bytes")
+      echo "- \`$kit\` (${platform}/${machine} at \`${sha:0:10}\`): **ok** — \`$artifact\` ($size_note, ${secs} s)" >> "$GITHUB_STEP_SUMMARY"
     else
       echo "- \`$kit\` (${platform}/${machine} at \`${sha:0:10}\`): **FAIL** at \`$stage\` (${secs} s) — \`$err\`" >> "$GITHUB_STEP_SUMMARY"
     fi
   fi
+}
+
+elf_text_bytes() {
+  local bin=$1
+  local sz=${XSPE_CI_SIZE:-/usr/lib/llvm-23/bin/llvm-size}
+  [ -x "$sz" ] || sz=$(command -v llvm-size-23 || command -v llvm-size || command -v size || true)
+  if [ -z "$sz" ] || [ ! -x "$sz" ] || [ ! -f "$bin" ]; then
+    echo 0
+    return
+  fi
+  "$sz" "$bin" 2>/dev/null | awk 'NR==2 && $1 ~ /^[0-9]+$/ { print $1; found=1 } END { if (!found) print 0 }'
 }
 
 first_error() {
@@ -114,7 +126,7 @@ fail_stage() {
     echo "--- tail $log ---"
     tail -n 25 "$log" | cut -c1-600 || true
   fi
-  write_result 0 "$stage" "" 0 "$err"
+  write_result 0 "$stage" "" 0 0 "$err"
   exit 1
 }
 
@@ -126,7 +138,7 @@ objcopy=${XSPE_CI_OBJCOPY:-/usr/lib/llvm-23/bin/llvm-objcopy}
 [ -x "$objcopy" ] || objcopy=$(command -v llvm-objcopy-23 || command -v llvm-objcopy || true)
 
 if [ -z "$cc" ] || [ ! -x "$cc" ]; then
-  write_result 0 configure "" 0 "clang-23 not found"
+  write_result 0 configure "" 0 0 "clang-23 not found"
   exit 1
 fi
 
@@ -148,7 +160,7 @@ cmake_args=(
 case "$kit" in
   horizon-nx)
     if [ -z "$lld" ] || [ -z "$objcopy" ]; then
-      write_result 0 configure "" 0 "ld.lld or llvm-objcopy not found for horizon"
+      write_result 0 configure "" 0 0 "ld.lld or llvm-objcopy not found for horizon"
       exit 1
     fi
     cmake_args+=(
@@ -159,7 +171,7 @@ case "$kit" in
     ;;
   lv2-n64)
     if [ -z "$lld" ]; then
-      write_result 0 configure "" 0 "ld.lld not found for lv2"
+      write_result 0 configure "" 0 0 "ld.lld not found for lv2"
       exit 1
     fi
     cmake_args+=(
@@ -173,7 +185,7 @@ case "$kit" in
       ndk=$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
     fi
     if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
-      write_result 0 configure "" 0 "no Android NDK found (ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME / ANDROID_NDK_ROOT)"
+      write_result 0 configure "" 0 0 "no Android NDK found (ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME / ANDROID_NDK_ROOT)"
       exit 1
     fi
     echo "nightly-kit.sh: using Android NDK $ndk"
@@ -236,6 +248,7 @@ if ! cmake --build "$build" --target kit > "$out/kit.log" 2>&1; then
 fi
 
 artifact=""
+size_elf=""
 case "$kit" in
   horizon-nx)
     elf=$(find "$build" -maxdepth 1 -type f -name 'kit.nx.*.elf' | head -n 1)
@@ -245,6 +258,7 @@ case "$kit" in
     fi
     artifact=$(basename "$nro")
     bytes=$(wc -c < "$nro")
+    size_elf=$elf
     ;;
   lv2-n64)
     elf=$(find "$build" -maxdepth 1 -type f -name 'kit.n64.*.elf' | head -n 1)
@@ -254,6 +268,7 @@ case "$kit" in
     grep -m 1 '^lv2pack\.py:' "$out/kit.log" || true
     artifact=$(basename "$elf")
     bytes=$(wc -c < "$elf")
+    size_elf=$elf
     ;;
   android-n64)
     so=$(find "$build" -maxdepth 1 -type f -name 'libkit.n64.*.so' | head -n 1)
@@ -262,9 +277,11 @@ case "$kit" in
     fi
     artifact=$(basename "$so")
     bytes=$(wc -c < "$so")
+    size_elf=$so
     ;;
 esac
 
+text_bytes=$(elf_text_bytes "$size_elf")
 file "$build/$artifact" 2>/dev/null | cut -c1-200 || true
-echo "nightly-kit.sh: $kit linked $artifact ($bytes bytes) in $((SECONDS - t0)) s"
-write_result 1 link "$artifact" "$bytes" ""
+echo "nightly-kit.sh: $kit linked $artifact ($bytes bytes, .text $text_bytes bytes) in $((SECONDS - t0)) s"
+write_result 1 link "$artifact" "$bytes" "$text_bytes" ""

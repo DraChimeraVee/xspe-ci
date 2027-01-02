@@ -395,8 +395,14 @@ def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=
     if kits:
         kept = state.setdefault('kits', {})
         for name, info in kits.items():
+            prev = kept.get(name) or {}
+            prev_ok_bytes = int(prev.get('bytes', 0)) if prev.get('ok') else int(prev.get('last_ok_bytes', 0))
+            prev_ok_text = int(prev.get('text_bytes', 0)) if prev.get('ok') else int(prev.get('last_ok_text_bytes', 0))
+            ok = bool(info['ok'])
+            b = int(info.get('bytes', 0))
+            tb = int(info.get('text_bytes', 0))
             kept[name] = {
-                'ok': bool(info['ok']),
+                'ok': ok,
                 'platform': info.get('platform', ''),
                 'machine': info.get('machine', ''),
                 'sha': info.get('sha', sha),
@@ -404,11 +410,38 @@ def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=
                 'secs': int(info.get('secs', 0)),
                 'stage': info.get('stage', ''),
                 'artifact': info.get('artifact', ''),
-                'bytes': int(info.get('bytes', 0)),
+                'bytes': b,
+                'text_bytes': tb,
+                'prev_bytes': prev_ok_bytes,
+                'prev_text_bytes': prev_ok_text,
+                'last_ok_bytes': b if ok else prev_ok_bytes,
+                'last_ok_text_bytes': tb if ok else prev_ok_text,
                 'error': info.get('error', ''),
                 'run': run,
             }
     return state
+
+
+def fmt_kit_size(bytes_, prev_bytes=0, text_bytes=0, prev_text_bytes=0):
+    """format a linked kit's exact byte size (and optional .text size) beside the previous green night's"""
+    s = '%s B' % format(bytes_, ',')
+    if prev_bytes > 0:
+        diff = bytes_ - prev_bytes
+        if diff == 0:
+            s += ' (unchanged)'
+        else:
+            pct = 100.0 * diff / prev_bytes
+            s += ' (was %s B, %s B / %+.1f%%)' % (format(prev_bytes, ','), format(diff, '+,'), pct)
+    if text_bytes > 0:
+        ts = ', .text %s B' % format(text_bytes, ',')
+        if prev_text_bytes > 0:
+            tdiff = text_bytes - prev_text_bytes
+            if tdiff == 0:
+                ts += ' (unchanged)'
+            else:
+                ts += ' (%s B)' % format(tdiff, '+,')
+        s += ts
+    return s
 
 
 def comment(state, machine, after):
@@ -453,8 +486,8 @@ def comment(state, machine, after):
         if ok_kits:
             parts_ok = []
             for n, v in ok_kits:
-                mib = v.get('bytes', 0) / 1048576.0
-                parts_ok.append('`%s` ok (%.1f MiB, %d s at `%s`)' % (n, mib, v.get('secs', 0), (v.get('sha') or '')[:10]))
+                sz = fmt_kit_size(v.get('bytes', 0), v.get('prev_bytes', 0), v.get('text_bytes', 0), v.get('prev_text_bytes', 0))
+                parts_ok.append('`%s` ok (%s, %d s at `%s`)' % (n, sz, v.get('secs', 0), (v.get('sha') or '')[:10]))
             lines += ['', 'Non-PC kits linked: ' + '; '.join(parts_ok) + '.']
     skipped = {}
     for n, why in night['skipped'].items():
