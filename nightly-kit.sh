@@ -101,6 +101,10 @@ def clean(s):
     s = re.sub(r'/home/runner/work/[^/]+/[^/]+/', '', s.strip())
     s = s.replace('`', "'").replace('|', '\\|')
     return s if len(s) <= 200 else s[:197] + '...'
+names = sorted({m.group(1) for m in (re.search(r'undefined symbol: (.+)', l) for l in lines) if m})
+if len(names) > 1:
+    print(clean('%d undefined symbols: %s' % (len(names), ', '.join(names))))
+    sys.exit(0)
 for pat in patterns:
     for i, line in enumerate(lines):
         if re.search(pat, line):
@@ -122,6 +126,9 @@ fail_stage() {
   err=$(first_error "$log" "$fallback")
   echo "nightly-kit.sh: $kit failed at $stage: $err" >&2
   if [ -f "$log" ]; then
+    local names
+    names=$(grep -aoE 'undefined symbol: .+' "$log" | sort -u)
+    [ -z "$names" ] || printf '%s\n' "--- every undefined symbol ---" "$names"
     grep -aE 'undefined symbol|ld\.lld:|lv2pack\.py:|ctil:|CMake Error|error:|FAILED:' "$log" | head -n 30 | cut -c1-600 || true
     echo "--- tail $log ---"
     tail -n 25 "$log" | cut -c1-600 || true
@@ -140,6 +147,15 @@ objcopy=${XSPE_CI_OBJCOPY:-/usr/lib/llvm-23/bin/llvm-objcopy}
 if [ -z "$cc" ] || [ ! -x "$cc" ]; then
   write_result 0 configure "" 0 0 "clang-23 not found"
   exit 1
+fi
+
+# ld.lld stops at 20 errors, and a kit whose system lacks a part of the host layer has more names than that: one run
+# names them all. XSPE_LLD links the kit alone (ctil takes the machine's linker); Android's takes the flag below
+if [ -n "$lld" ]; then
+  mkdir -p "$build"
+  lld_all=$(cd "$build" && pwd)/ld.lld-all-errors
+  printf '#!/bin/sh\nexec "%s" --error-limit=0 "$@"\n' "$lld" > "$lld_all"
+  chmod +x "$lld_all"
 fi
 
 workers=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
@@ -165,7 +181,7 @@ case "$kit" in
     fi
     cmake_args+=(
       -DXSPE_GPU=sw
-      "-DXSPE_LLD=$lld"
+      "-DXSPE_LLD=$lld_all"
       "-DXSPE_LLVM_OBJCOPY=$objcopy"
     )
     ;;
@@ -176,7 +192,7 @@ case "$kit" in
     fi
     cmake_args+=(
       -DXSPE_MACHINE_INTERP=OFF
-      "-DXSPE_LLD=$lld"
+      "-DXSPE_LLD=$lld_all"
     )
     ;;
   android-n64)
@@ -197,6 +213,7 @@ case "$kit" in
       -DXSPE_ANDROID_ROOTED=OFF
       -DXSPE_MACHINE_INTERP=OFF
       -DXSPE_VK_LIMITS=spec
+      -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--error-limit=0
     )
     ;;
 esac
