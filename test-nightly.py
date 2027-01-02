@@ -232,6 +232,49 @@ class Night(unittest.TestCase):
         self.assertEqual(unsteady, [])
         self.assertTrue(first['a'].startswith('not found'), first)
 
+    def test_kits_matrix(self):
+        all_kits = ny.kits_matrix('')
+        self.assertEqual([k['name'] for k in all_kits], ['horizon-nx', 'lv2-n64', 'android-n64'])
+        self.assertEqual(ny.kits_matrix('none'), [])
+        self.assertEqual([k['name'] for k in ny.kits_matrix('lv2-n64 horizon-nx lv2-n64')], ['lv2-n64', 'horizon-nx'])
+        with self.assertRaises(SystemExit):
+            ny.kits_matrix('unknown-kit')
+
+    def test_read_kits_and_comment(self):
+        kd = tempfile.mkdtemp(dir=self.dir)
+        os.makedirs(os.path.join(kd, 'kit-horizon-nx'))
+        os.makedirs(os.path.join(kd, 'kit-lv2-n64'))
+        with open(os.path.join(kd, 'kit-horizon-nx', 'kit-horizon-nx.json'), 'w') as f:
+            json.dump({'name': 'horizon-nx', 'platform': 'horizon', 'machine': 'nx', 'sha': SHA, 'ok': True,
+                       'stage': 'link', 'secs': 95, 'artifact': 'kit.nx.a57.hle.nro', 'bytes': 10 * 1048576, 'error': ''}, f)
+        with open(os.path.join(kd, 'kit-lv2-n64', 'kit-lv2-n64.json'), 'w') as f:
+            json.dump({'name': 'lv2-n64', 'platform': 'lv2', 'machine': 'n64', 'sha': SHA, 'ok': False,
+                       'stage': 'link', 'secs': 42, 'artifact': '', 'bytes': 0,
+                       'error': 'ld.lld: error: undefined symbol: kit_host_blobcache_kit_get'}, f)
+        kits, kerrs = ny.read_kits(['horizon-nx', 'lv2-n64', 'android-n64'], kd)
+        self.assertEqual(sorted(kits), ['horizon-nx', 'lv2-n64'])
+        self.assertEqual(len(kerrs), 1)
+        self.assertIn('kit android-n64 is missing', kerrs[0])
+        plan = {'machine': 'sms', 'next': 'ps3', 'date': '2027-01-02', 'sha': SHA, 'listed': 1, 'whole': True, 'parts': [['a']],
+                'not_there': {}, 'began': time.time()}
+        ny.update(self.state, plan, {'a': tuple(PASS)}, kerrs, [], {}, '', 'http://run', 120, (), kits)
+        text = ny.comment(self.state, 'sms', 'ps3')
+        self.assertIn('**Non-PC kits (red):**', text)
+        self.assertIn('`lv2-n64` | lv2/n64 | link | `ld.lld: error: undefined symbol: kit_host_blobcache_kit_get`', text)
+        self.assertIn('Non-PC kits linked: `horizon-nx` ok (10.0 MiB, 95 s at `aaaaaaaaaa`).', text)
+        self.assertIn('kit android-n64 is missing', text)
+
+    def test_read_kits_unreadable(self):
+        kd = tempfile.mkdtemp(dir=self.dir)
+        os.makedirs(os.path.join(kd, 'kit-lv2-n64'))
+        for raw in ('{bad json', json.dumps({'name': 'other', 'ok': True}), json.dumps({'name': 'lv2-n64', 'ok': 'yes'})):
+            with open(os.path.join(kd, 'kit-lv2-n64', 'kit-lv2-n64.json'), 'w') as f:
+                f.write(raw)
+            kits, kerrs = ny.read_kits(['lv2-n64'], kd)
+            self.assertEqual(kits, {})
+            self.assertEqual(len(kerrs), 1)
+            self.assertIn('kit lv2-n64 cannot be read', kerrs[0])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -23,6 +23,31 @@ CI_REPO = 'DraChimeraVee/xspe-ci'
 PARTS = 15      # at most, the workflow tests.yml runs five of them at once
 TIMEOUT = 2400  # seconds, of one test
 LIMIT = 65000   # letters of a comment
+# Non-PC kits built and linked daily on main (nightly-kit.sh), without running them.
+KITS = (
+    {'name': 'horizon-nx', 'platform': 'horizon', 'machine': 'nx', 'runner': 'ubuntu-24.04-arm'},
+    {'name': 'lv2-n64', 'platform': 'lv2', 'machine': 'n64', 'runner': 'ubuntu-24.04'},
+    {'name': 'android-n64', 'platform': 'android', 'machine': 'n64', 'runner': 'ubuntu-24.04'},
+)
+
+
+def kits_matrix(asked=''):
+    """matrix entries for the daily non-PC kit link checks; empty: all, 'none': skip"""
+    words = asked.split()
+    if not words:
+        return [dict(k) for k in KITS]
+    if words == ['none']:
+        return []
+    by_name = {k['name']: k for k in KITS}
+    bad = [w for w in words if w not in by_name]
+    if bad:
+        sys.exit('nightly: unknown kit(s) %s (known: %s, or none)' % (' '.join(bad), ' '.join(by_name)))
+    seen, out = set(), []
+    for w in words:
+        if w not in seen:
+            seen.add(w)
+            out.append(dict(by_name[w]))
+    return out
 
 
 def lines_in(name):
@@ -94,12 +119,13 @@ def plan(a):
     if not names:
         sys.exit('nightly: no test to run of %d asked for %s' % (len(asked), machine))
     parts = gt.deal_trees(names, tests, {}, PARTS)
+    kits = kits_matrix(a.kits)
     out = {'machine': machine, 'next': after, 'date': date.isoformat(), 'began': began, 'sha': git(a.src, 'rev-parse', 'HEAD'),
-           'listed': len(tests), 'whole': not a.names, 'parts': parts, 'not_there': not_there}
+           'listed': len(tests), 'whole': not a.names, 'parts': parts, 'not_there': not_there, 'kits': [k['name'] for k in kits]}
     with open(a.out, 'w') as f:
         json.dump(out, f)
-    output(machine=machine, sha=out['sha'], list=pack(parts), trees=json.dumps(list(range(len(parts)))))
-    print('nightly: %s at %s: %d tests in %d parts, %d left out' % (machine, out['sha'][:12], len(names), len(parts), len(not_there)))
+    output(machine=machine, sha=out['sha'], list=pack(parts), trees=json.dumps(list(range(len(parts)))), kits=json.dumps(kits))
+    print('nightly: %s at %s: %d tests in %d parts, %d left out, %d kits' % (machine, out['sha'][:12], len(names), len(parts), len(not_there), len(kits)))
 
 
 def output(**values):
@@ -140,6 +166,28 @@ def read_results(planned, folder):
             else:
                 lost.append(n)
     return results, errors, lost
+
+
+def read_kits(planned, folder):
+    """({name: result_dict}, [errors]) of the planned non-PC kits from kit-*.json under FOLDER"""
+    if not planned or not folder:
+        return {}, []
+    found = {os.path.basename(p): p for p in glob.glob(os.path.join(folder, '**', 'kit-*.json'), recursive=True)}
+    results, errors = {}, []
+    for name in planned:
+        fname = 'kit-%s.json' % name
+        if fname not in found:
+            errors.append('kit %s is missing: no %s' % (name, fname))
+            continue
+        try:
+            got = load(found[fname])
+            if not isinstance(got, dict) or not isinstance(got.get('ok'), bool) or got.get('name') != name:
+                raise ValueError('bad kit result shape for %s' % name)
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
+            errors.append('kit %s cannot be read (%s: %s)' % (name, type(e).__name__, str(e)[:120]))
+        else:
+            results[name] = got
+    return results, errors
 
 
 def load_state(path):
@@ -298,7 +346,7 @@ def some(names, most):
     return ', '.join('`%s`' % n for n in names[:most]) + (' and %d more' % (len(names) - most) if len(names) > most else '')
 
 
-def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=()):
+def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=(), kits=None):
     """STATE with tonight's machine put in: its reds are those seen red now, and those of its last night that have no verdict now. A red that another
     machine listed and that is green tonight is taken off there. UNSTEADY: red tonight and green when run again, listed apart"""
     m, sha = plan_['machine'], plan_['sha']
@@ -344,6 +392,22 @@ def update(state, plan_, results, errors, lost, first, src, run, secs, unsteady=
                             'passed': passed, 'secs': round(secs), 'skipped': skipped, 'red': red, 'only_there': there,
                             'errors': errors, 'unsteady': {n: sha[:10] for n in sorted(unsteady)},
                             'unsure': sorted(set(lost) | set(unsteady) | {n for n, r in results.items() if r[0] == 'skip'})}
+    if kits:
+        kept = state.setdefault('kits', {})
+        for name, info in kits.items():
+            kept[name] = {
+                'ok': bool(info['ok']),
+                'platform': info.get('platform', ''),
+                'machine': info.get('machine', ''),
+                'sha': info.get('sha', sha),
+                'date': plan_['date'],
+                'secs': int(info.get('secs', 0)),
+                'stage': info.get('stage', ''),
+                'artifact': info.get('artifact', ''),
+                'bytes': int(info.get('bytes', 0)),
+                'error': info.get('error', ''),
+                'run': run,
+            }
     return state
 
 
@@ -375,6 +439,23 @@ def comment(state, machine, after):
     there = sorted({n: why for d in state['machines'].values() for n, why in d['only_there'].items()}.items())
     if there:
         lines += ['', 'Red only on GitHub\'s machines, not counted: ' + '; '.join('`%s` (%s)' % x for x in there) + '.']
+    kits = state.get('kits') or {}
+    if kits:
+        red_kits = [(n, v) for n, v in sorted(kits.items()) if not v.get('ok')]
+        ok_kits = [(n, v) for n, v in sorted(kits.items()) if v.get('ok')]
+        if red_kits:
+            lines += ['', '**Non-PC kits (red):**', '| kit | target | stage | error | sha | run |', '|---|---|---|---|---|---|']
+            for n, v in red_kits:
+                target = '%s/%s' % (v.get('platform', ''), v.get('machine', ''))
+                err = '`%s`' % plain(v.get('error') or 'build failed')
+                lines.append('| `%s` | %s | %s | %s | `%s` | [run](%s) |' % (
+                    n, target, v.get('stage') or 'link', err, (v.get('sha') or '')[:10], v.get('run', '')))
+        if ok_kits:
+            parts_ok = []
+            for n, v in ok_kits:
+                mib = v.get('bytes', 0) / 1048576.0
+                parts_ok.append('`%s` ok (%.1f MiB, %d s at `%s`)' % (n, mib, v.get('secs', 0), (v.get('sha') or '')[:10]))
+            lines += ['', 'Non-PC kits linked: ' + '; '.join(parts_ok) + '.']
     skipped = {}
     for n, why in night['skipped'].items():
         skipped.setdefault(why, []).append(n)
@@ -401,11 +482,13 @@ def report(a):
     plan_ = load(a.plan_file)
     state = load_state(a.state)
     results, errors, lost = read_results(plan_['parts'], a.results)
+    kit_results, kit_errors = read_kits(plan_.get('kits', ()), a.kits)
+    errors = errors + kit_errors
     before = state['machines'].get(plan_['machine'])
     os.makedirs(a.out, exist_ok=True)
     new = newly_red(results, before, rules('nightly-only-there'))
     first, unsteady = first_red(a, new, before['sha'], plan_['sha'], set(before.get('unsure', ()))) if new else ({}, [])
-    update(state, plan_, results, errors, lost, first, a.src, a.run, time.time() - plan_['began'], unsteady)
+    update(state, plan_, results, errors, lost, first, a.src, a.run, time.time() - plan_['began'], unsteady, kit_results)
     text = comment(state, plan_['machine'], plan_['next'])
     for name, what in (('comment.md', text), ('state.json', json.dumps(state))):
         with open(os.path.join(a.out, name), 'w') as f:
@@ -460,7 +543,7 @@ def main(argv):
     mode = ap.add_mutually_exclusive_group(required=True)
     for m in ('plan', 'newly', 'report', 'post'):
         mode.add_argument('--' + m, action='store_true')
-    for o in ('--src', '--agent-tools', '--out', '--machine', '--names', '--plan-file', '--results', '--state', '--run', '--file'):
+    for o in ('--src', '--agent-tools', '--out', '--machine', '--names', '--plan-file', '--results', '--state', '--run', '--file', '--kits'):
         ap.add_argument(o, default='')
     ap.add_argument('--repo', default=CI_REPO)
     ap.add_argument('--issue', type=int, default=ISSUE)

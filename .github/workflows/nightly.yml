@@ -21,6 +21,9 @@ on:
       names:
         description: 'these tests only, with spaces between; empty: all'
         default: ''
+      kits:
+        description: 'non-PC kits to link, with spaces between (horizon-nx lv2-n64 android-n64); empty: all; none: skip'
+        default: ''
   pull_request:
     paths: ['.github/workflows/nightly.yml', '.github/workflows/tests.yml', 'nightly*']
 
@@ -32,7 +35,7 @@ concurrency:
   group: nightly-${{ github.ref }}
 
 env:
-  DRY: ${{ (github.event_name == 'pull_request' || inputs.names != '' || inputs.sha != '' || github.ref != 'refs/heads/main') && '-dry' || '' }}
+  DRY: ${{ (github.event_name == 'pull_request' || inputs.names != '' || inputs.sha != '' || inputs.kits != '' || github.ref != 'refs/heads/main') && '-dry' || '' }}
 
 jobs:
   plan:
@@ -43,6 +46,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       list: ${{ steps.plan.outputs.list }}
       trees: ${{ steps.plan.outputs.trees }}
+      kits: ${{ steps.plan.outputs.kits }}
     env:
       # the dry run of a pull request: two tests that were red on main at f2dad09bf3 and one that was green
       SHA: ${{ github.event_name == 'pull_request' && 'f2dad09bf3' || inputs.sha }}
@@ -50,6 +54,7 @@ jobs:
         ${{ github.event_name == 'pull_request' && 'present_consts present_a8_texplan_a610 window_wayland_raw_mux'
         || inputs.names }}
       MACHINE: ${{ github.event_name == 'pull_request' && 'ps3' || inputs.machine }}
+      KITS: ${{ inputs.kits }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -66,7 +71,7 @@ jobs:
       - uses: ./.ci/.github/actions/tree
         with: { machine: "${{ steps.turn.outputs.machine }}" }
       - id: plan
-        run: python3 .ci/nightly.py --plan --src . --agent-tools .agent-tools --out plan.json --machine "${{ steps.turn.outputs.machine }}" --names "$NAMES"
+        run: python3 .ci/nightly.py --plan --src . --agent-tools .agent-tools --out plan.json --machine "${{ steps.turn.outputs.machine }}" --names "$NAMES" --kits "$KITS"
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: nightly-plan, path: plan.json, retention-days: 7 }
@@ -83,8 +88,54 @@ jobs:
       ctil: kept
       tag: nightly
 
+  # Full ctil --emit + C compile + link of 3 non-PC kits on main (without running them):
+  # catches lowering/linking regressions that ctil --check in check-machines.py cannot see.
+  kits:
+    needs: plan
+    if: ${{ needs.plan.outputs.kits != '[]' }}
+    name: "kit (${{ matrix.name }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.kits) }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: scarletnx/xspe
+          ref: ${{ github.event_name == 'pull_request' && 'refs/heads/main' || needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: .ci, persist-credentials: false }
+      - uses: ./.ci/.github/actions/ctil
+        with: { save-build-cache: 'false' }
+      - name: Programs
+        run: |
+          sudo install -d /etc/apt/keyrings
+          curl -sSfL --retry 8 --retry-all-errors --retry-delay 5 https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc > /dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-23 lld-23 llvm-23 ninja-build && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
+      - name: Link kit
+        env:
+          KIT: ${{ matrix.name }}
+        run: bash .ci/nightly-kit.sh "$KIT" kit-out
+      # actions/upload-artifact v7.0.2
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: "kit-${{ matrix.name }}"
+          path: kit-out
+          retention-days: 7
+          if-no-files-found: ignore
+
   report:
-    needs: [plan, tests]
+    needs: [plan, tests, kits]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 240
@@ -99,6 +150,9 @@ jobs:
         with: { name: nightly-plan, path: night }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { pattern: 'part-*', path: night/parts }
+      - if: needs.plan.outputs.kits != '[]'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { pattern: 'kit-*', path: night/kits }
       - name: The state of the nights before
         run: |
           # the newest one of a run on main; none: the first night. A request that fails fails the job, and is never a first night
@@ -125,7 +179,9 @@ jobs:
         uses: ./.ci/.github/actions/tree
         with: { machine: "${{ needs.plan.outputs.machine }}" }
       - run: >-
-          python3 .ci/nightly.py --report --plan-file night/plan.json --results night/parts --state night/before/state.json --src .
+          mkdir -p night/kits &&
+          python3 .ci/nightly.py --report --plan-file night/plan.json --results night/parts --kits night/kits
+          --state night/before/state.json --src .
           --run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --out night/out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: { name: "nightly-comment${{ env.DRY }}", path: night/out/comment.md, retention-days: 90 }
